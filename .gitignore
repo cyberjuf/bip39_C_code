@@ -1,0 +1,13 @@
+strtok.c
+strtok
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/settings.json
+mnemonic.txt
+entropy.bin
+bip39_example
+bip39_xpub.c
+bip39_xpub
+bip39_example.c
+bip39tools
+build/
