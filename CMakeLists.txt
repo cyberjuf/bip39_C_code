@@ -10,6 +10,20 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set_source_files_properties(bip39tools.c PROPERTIES LANGUAGE CXX)
 
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(wxWidgets COMPONENTS core base)
+
+add_library(bip39_core STATIC bip39_core.cpp)
+target_link_libraries(bip39_core PUBLIC OpenSSL::Crypto)
 
 add_executable(bip39tools bip39tools.c)
-target_link_libraries(bip39tools PRIVATE OpenSSL::Crypto)
+target_link_libraries(bip39tools PRIVATE bip39_core)
+
+if(wxWidgets_FOUND)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
+    include(${wxWidgets_USE_FILE})
+    add_executable(bip39gui bip39_gui.cpp)
+    target_link_libraries(bip39gui PRIVATE bip39_core PkgConfig::QRENCODE ${wxWidgets_LIBRARIES})
+else()
+    message(WARNING "wxWidgets not found; skipping bip39gui target.")
+endif()
