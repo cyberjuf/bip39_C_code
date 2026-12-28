@@ -4,6 +4,7 @@ strtok
 .vscode/launch.json
 .vscode/settings.json
 mnemonic.txt
+mnemonic.txt.enc
 entropy.bin
 bip39_example
 bip39_xpub.c
@@ -11,5 +12,5 @@ bip39_xpub
 bip39_example.c
 bip39tools
 build/
-mnemonic.txt.enc
+
 
