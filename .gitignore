@@ -11,3 +11,5 @@ bip39_xpub
 bip39_example.c
 bip39tools
 build/
+mnemonic.txt.enc
+
