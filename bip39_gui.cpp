@@ -584,26 +584,37 @@ private:
     void PopulateKeysFromMnemonic(const char* mnemonic)
     {
         unsigned char seed[64];
-        bitcoin_mnemonic_to_seed(mnemonic, "", seed);
+        if (!bitcoin_mnemonic_to_seed(mnemonic, "", seed)) {
+            OPENSSL_cleanse(seed, sizeof(seed));
+            ClearOutputs();
+            wxMessageBox("Failed to normalize the mnemonic or derive its seed.",
+                         "Key Derivation Error", wxOK | wxICON_ERROR, this);
+            return;
+        }
 
         char prv[128] = {0};
         char pub[128] = {0};
 
-        bip_calculation_from_seed(seed, 44, prv, pub);
+        bool ok = bip_calculation_from_seed(seed, 44, prv, pub);
         m_xprvOutput->ChangeValue(wxString::FromAscii(prv));
         m_xpubOutput->ChangeValue(wxString::FromAscii(pub));
 
-        bip_calculation_from_seed(seed, 49, prv, pub);
+        ok = bip_calculation_from_seed(seed, 49, prv, pub) && ok;
         m_yprvOutput->ChangeValue(wxString::FromAscii(prv));
         m_ypubOutput->ChangeValue(wxString::FromAscii(pub));
 
-        bip_calculation_from_seed(seed, 84, prv, pub);
+        ok = bip_calculation_from_seed(seed, 84, prv, pub) && ok;
         m_zprvOutput->ChangeValue(wxString::FromAscii(prv));
         m_zpubOutput->ChangeValue(wxString::FromAscii(pub));
 
         OPENSSL_cleanse(seed, sizeof(seed));
         OPENSSL_cleanse(prv, sizeof(prv));
         OPENSSL_cleanse(pub, sizeof(pub));
+        if (!ok) {
+            ClearOutputs();
+            wxMessageBox("BIP32 key derivation failed. No keys were displayed.",
+                         "Key Derivation Error", wxOK | wxICON_ERROR, this);
+        }
     }
 
     void UpdateFromMessage()
@@ -849,6 +860,7 @@ private:
         std::vector<unsigned char> fileData(kMaxEntropyFile);
         file.read(reinterpret_cast<char*>(fileData.data()), static_cast<std::streamsize>(kMaxEntropyFile));
         const auto bytesRead = static_cast<size_t>(file.gcount());
+        const bool tooLarge = bytesRead == kMaxEntropyFile && file.peek() != EOF;
         file.close();
         fileData.resize(bytesRead);
 
@@ -863,7 +875,7 @@ private:
             entropyData = std::move(fileData);
         }
 
-        if (entropyData.size() != 32) {
+        if (tooLarge || entropyData.size() != 32) {
             const size_t actualLen = entropyData.size();
             OPENSSL_cleanse(entropyData.data(), entropyData.size());
             const wxString countText = (actualLen == kMaxEntropyFile)
@@ -920,8 +932,16 @@ private:
         constexpr size_t kMaxMnemonicFile = 4096;
         std::vector<unsigned char> fileData(kMaxMnemonicFile);
         file.read(reinterpret_cast<char*>(fileData.data()), static_cast<std::streamsize>(kMaxMnemonicFile));
-        fileData.resize(static_cast<size_t>(file.gcount()));
+        const size_t bytesRead = static_cast<size_t>(file.gcount());
+        const bool tooLarge = bytesRead == kMaxMnemonicFile && file.peek() != EOF;
+        fileData.resize(bytesRead);
         file.close();
+        if (tooLarge) {
+            OPENSSL_cleanse(fileData.data(), fileData.size());
+            wxMessageBox("The selected mnemonic file exceeds the 4096-byte limit.",
+                         "Invalid Mnemonic File", wxOK | wxICON_ERROR, this);
+            return;
+        }
 
         bool wasEncrypted = false;
         std::vector<unsigned char> plainData;

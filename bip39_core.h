@@ -21,18 +21,18 @@ int mnemonic_to_entropy(
     unsigned char* out_entropy,
     size_t* out_entropy_len);
 
-void bitcoin_mnemonic_to_seed(
+bool bitcoin_mnemonic_to_seed(
     const char* mnemonic,
     const char* passphrase,
     unsigned char out_seed[64]);
 
-void bip_calculation_from_seed(
+bool bip_calculation_from_seed(
     const unsigned char seed[64],
     int purpose,
     char* out_account_prv,
     char* out_account_pub);
 
-void bip_Calculation(
+bool bip_Calculation(
     const char* mnemonic,
     int purpose,
     char* out_account_prv,

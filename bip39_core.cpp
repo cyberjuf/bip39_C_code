@@ -3,6 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <string>
+#include <limits>
+#include <climits>
+#include <vector>
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
 #include <openssl/ec.h>
@@ -10,6 +15,8 @@
 #include <openssl/hmac.h>
 #include <openssl/obj_mac.h>
 #include <openssl/rand.h>
+#include <unicode/unorm2.h>
+#include <unicode/ustring.h>
 
 #include "bip39_wordlist.h"
 
@@ -23,6 +30,41 @@ constexpr unsigned char OPENSSL_SALTED_MAGIC[8] = {'S', 'a', 'l', 't', 'e', 'd',
 constexpr size_t OPENSSL_HEADER_LEN = 16;
 constexpr size_t OPENSSL_SALT_LEN = 8;
 constexpr int OPENSSL_PBKDF2_ITERS = 10000;
+
+bool normalize_nfkd(const char* input, std::string& output)
+{
+    if (input == nullptr) return false;
+    UErrorCode error = U_ZERO_ERROR;
+    int32_t utf16_len = 0;
+    u_strFromUTF8(nullptr, 0, &utf16_len, input, -1, &error);
+    if (error != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(error)) return false;
+    error = U_ZERO_ERROR;
+    std::vector<UChar> utf16(static_cast<size_t>(utf16_len) + 1);
+    u_strFromUTF8(utf16.data(), static_cast<int32_t>(utf16.size()), nullptr,
+                  input, -1, &error);
+    if (U_FAILURE(error)) return false;
+
+    const UNormalizer2* nfkd = unorm2_getNFKDInstance(&error);
+    if (U_FAILURE(error)) return false;
+    error = U_ZERO_ERROR;
+    int32_t normalized_len = unorm2_normalize(nfkd, utf16.data(), utf16_len,
+                                               nullptr, 0, &error);
+    if (error != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(error)) return false;
+    error = U_ZERO_ERROR;
+    std::vector<UChar> normalized(static_cast<size_t>(normalized_len) + 1);
+    unorm2_normalize(nfkd, utf16.data(), utf16_len, normalized.data(),
+                     static_cast<int32_t>(normalized.size()), &error);
+    if (U_FAILURE(error)) return false;
+
+    error = U_ZERO_ERROR;
+    int32_t utf8_len = 0;
+    u_strToUTF8(nullptr, 0, &utf8_len, normalized.data(), normalized_len, &error);
+    if (error != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(error)) return false;
+    error = U_ZERO_ERROR;
+    output.resize(static_cast<size_t>(utf8_len));
+    u_strToUTF8(output.data(), utf8_len, nullptr, normalized.data(), normalized_len, &error);
+    return U_SUCCESS(error);
+}
 
 struct BIP_Version {
     int purpose;
@@ -38,14 +80,19 @@ void bip32_get_master_key(
     const char* bip32_key = "Bitcoin seed";
     unsigned int hmac_len = 0;
     unsigned char hmac_result[64];
-    HMAC(EVP_sha512(), bip32_key, static_cast<int>(strlen(bip32_key)),
-         seed, 64, hmac_result, &hmac_len);
+    if (HMAC(EVP_sha512(), bip32_key, static_cast<int>(strlen(bip32_key)),
+             seed, 64, hmac_result, &hmac_len) == nullptr || hmac_len != sizeof(hmac_result)) {
+        memset(out_master_priv, 0, 32);
+        memset(out_chain_code, 0, 32);
+        OPENSSL_cleanse(hmac_result, sizeof(hmac_result));
+        return;
+    }
     memcpy(out_master_priv, hmac_result, 32);
     memcpy(out_chain_code, hmac_result + 32, 32);
     OPENSSL_cleanse(hmac_result, sizeof(hmac_result));
 }
 
-void compute_child_priv_big_number(
+bool compute_child_priv_big_number(
     const unsigned char* IL,
     const unsigned char* parent_priv,
     unsigned char* out_child_priv)
@@ -57,18 +104,23 @@ void compute_child_priv_big_number(
     BIGNUM* bn_child = BN_new();
     BN_CTX* ctx = BN_CTX_new();
 
-    BN_add(bn_child, bn_IL, bn_parent);
-    BN_mod(bn_child, bn_child, bn_p, ctx);
-    BN_bn2binpad(bn_child, out_child_priv, 32);
+    const bool valid = bn_IL != nullptr && bn_parent != nullptr && bn_p != nullptr &&
+        bn_child != nullptr && ctx != nullptr && !BN_is_zero(bn_IL) &&
+        BN_cmp(bn_IL, bn_p) < 0 && BN_cmp(bn_parent, bn_p) < 0 &&
+        !BN_is_zero(bn_parent) && BN_add(bn_child, bn_IL, bn_parent) == 1 &&
+        BN_mod(bn_child, bn_child, bn_p, ctx) == 1 && !BN_is_zero(bn_child) &&
+        BN_bn2binpad(bn_child, out_child_priv, 32) == 32;
 
     BN_clear_free(bn_IL);
     BN_clear_free(bn_parent);
     BN_free(bn_p);
     BN_clear_free(bn_child);
     BN_CTX_free(ctx);
+    if (!valid) OPENSSL_cleanse(out_child_priv, 32);
+    return valid;
 }
 
-void bip32_ckd_priv_hardened(
+bool bip32_ckd_priv_hardened(
     const unsigned char* parent_priv,
     const unsigned char* parent_chain,
     unsigned int index,
@@ -86,26 +138,43 @@ void bip32_ckd_priv_hardened(
     data[35] = static_cast<unsigned char>((index >> 8) & 0xFF);
     data[36] = static_cast<unsigned char>(index & 0xFF);
 
-    HMAC(EVP_sha512(), parent_chain, 32, data, sizeof(data), hmac_result, &hmac_len);
+    const bool hmac_ok = HMAC(EVP_sha512(), parent_chain, 32, data, sizeof(data),
+                              hmac_result, &hmac_len) != nullptr && hmac_len == 64;
+    if (!hmac_ok) {
+        OPENSSL_cleanse(data, sizeof(data));
+        OPENSSL_cleanse(hmac_result, sizeof(hmac_result));
+        return false;
+    }
     memcpy(out_child_chain, hmac_result + 32, 32);
-    compute_child_priv_big_number(hmac_result, parent_priv, out_child_priv);
+    const bool valid = compute_child_priv_big_number(hmac_result, parent_priv, out_child_priv);
 
     OPENSSL_cleanse(data, sizeof(data));
     OPENSSL_cleanse(hmac_result, sizeof(hmac_result));
+    if (!valid) OPENSSL_cleanse(out_child_chain, 32);
+    return valid;
 }
 
-void get_public_key_and_fingerprint(
+bool get_public_key_and_fingerprint(
     const unsigned char* priv_key,
     unsigned char* out_pub33,
     unsigned char* out_fingerprint)
 {
+    if (priv_key == nullptr || out_pub33 == nullptr) return false;
     BN_CTX* ctx = BN_CTX_new();
     EC_GROUP* group = EC_GROUP_new_by_curve_name(NID_secp256k1);
-    EC_POINT* pub_point = EC_POINT_new(group);
+    EC_POINT* pub_point = group != nullptr ? EC_POINT_new(group) : nullptr;
     BIGNUM* bn_priv = BN_bin2bn(priv_key, 32, nullptr);
-
-    EC_POINT_mul(group, pub_point, bn_priv, nullptr, nullptr, ctx);
-    EC_POINT_point2oct(group, pub_point, POINT_CONVERSION_COMPRESSED, out_pub33, 33, ctx);
+    bool ok = ctx != nullptr && group != nullptr && pub_point != nullptr && bn_priv != nullptr &&
+        !BN_is_zero(bn_priv) && EC_POINT_mul(group, pub_point, bn_priv, nullptr, nullptr, ctx) == 1 &&
+        EC_POINT_point2oct(group, pub_point, POINT_CONVERSION_COMPRESSED, out_pub33, 33, ctx) == 33;
+    if (!ok) {
+        BN_clear_free(bn_priv);
+        EC_POINT_free(pub_point);
+        EC_GROUP_free(group);
+        BN_CTX_free(ctx);
+        OPENSSL_cleanse(out_pub33, 33);
+        return false;
+    }
 
     unsigned char sha256_res[32];
     unsigned char ripemd160_res[20];
@@ -114,29 +183,28 @@ void get_public_key_and_fingerprint(
     sha256_hash(out_pub33, 33, sha256_res);
 
     EVP_MD_CTX* mdctx = EVP_MD_CTX_new();
-    const EVP_MD* rmd = EVP_get_digestbyname("RIPEMD160");
-    if (rmd == nullptr) {
-        rmd = EVP_ripemd160();
-    }
-
-    if (rmd != nullptr) {
-        EVP_DigestInit_ex(mdctx, rmd, nullptr);
-        EVP_DigestUpdate(mdctx, sha256_res, 32);
-        EVP_DigestFinal_ex(mdctx, ripemd160_res, &ripemd160_len);
-    } else {
-        memcpy(ripemd160_res, sha256_res, 20);
-    }
+    const EVP_MD* rmd = EVP_ripemd160();
+    ok = mdctx != nullptr && rmd != nullptr &&
+        EVP_DigestInit_ex(mdctx, rmd, nullptr) == 1 &&
+        EVP_DigestUpdate(mdctx, sha256_res, 32) == 1 &&
+        EVP_DigestFinal_ex(mdctx, ripemd160_res, &ripemd160_len) == 1 && ripemd160_len == 20;
 
     EVP_MD_CTX_free(mdctx);
 
     if (out_fingerprint != nullptr) {
-        memcpy(out_fingerprint, ripemd160_res, 4);
+        if (ok) memcpy(out_fingerprint, ripemd160_res, 4);
+        else OPENSSL_cleanse(out_fingerprint, 4);
     }
+
+    OPENSSL_cleanse(sha256_res, sizeof(sha256_res));
+    OPENSSL_cleanse(ripemd160_res, sizeof(ripemd160_res));
 
     BN_clear_free(bn_priv);
     EC_POINT_free(pub_point);
     EC_GROUP_free(group);
     BN_CTX_free(ctx);
+    if (!ok) OPENSSL_cleanse(out_pub33, 33);
+    return ok;
 }
 
 void base58_encode_check(const unsigned char* data, int len, char* out_str)
@@ -253,6 +321,8 @@ int mnemonic_to_entropy(
     unsigned char* out_entropy,
     size_t* out_entropy_len)
 {
+    if (mnemonic == nullptr || out_entropy == nullptr || out_entropy_len == nullptr) return -4;
+    if (strlen(mnemonic) >= 1024) return -3;
     char m_copy[1024];
     strncpy(m_copy, mnemonic, sizeof(m_copy) - 1);
     m_copy[sizeof(m_copy) - 1] = '\0';
@@ -260,8 +330,17 @@ int mnemonic_to_entropy(
     int word_indices[24];
     int word_count = 0;
 
-    char* token = strtok(m_copy, " ");
-    while (token != nullptr && word_count < 24) {
+    char* cursor = m_copy;
+    while (*cursor != '\0') {
+        while (*cursor != '\0' && isspace(static_cast<unsigned char>(*cursor))) ++cursor;
+        if (*cursor == '\0') break;
+        char* token = cursor;
+        while (*cursor != '\0' && !isspace(static_cast<unsigned char>(*cursor))) ++cursor;
+        if (*cursor != '\0') *cursor++ = '\0';
+        if (word_count == 24) {
+            OPENSSL_cleanse(m_copy, sizeof(m_copy));
+            return -3;
+        }
         const int idx = find_word_index(token);
         if (idx < 0) {
             OPENSSL_cleanse(m_copy, sizeof(m_copy));
@@ -269,12 +348,6 @@ int mnemonic_to_entropy(
         }
 
         word_indices[word_count++] = idx;
-        token = strtok(nullptr, " ");
-    }
-
-    if (token != nullptr || strtok(nullptr, " ") != nullptr) {
-        OPENSSL_cleanse(m_copy, sizeof(m_copy));
-        return -3;
     }
 
     if (word_count != 12 && word_count != 24) {
@@ -317,32 +390,46 @@ int mnemonic_to_entropy(
     return 0;
 }
 
-void bitcoin_mnemonic_to_seed(
+bool bitcoin_mnemonic_to_seed(
     const char* mnemonic,
     const char* passphrase,
     unsigned char out_seed[64])
 {
-    char salt[256];
-    snprintf(salt, sizeof(salt), "mnemonic%s", passphrase != nullptr ? passphrase : "");
-    PKCS5_PBKDF2_HMAC(
-        mnemonic,
-        static_cast<int>(strlen(mnemonic)),
-        reinterpret_cast<unsigned char*>(salt),
-        static_cast<int>(strlen(salt)),
-        2048,
-        EVP_sha512(),
-        64,
-        out_seed);
-    OPENSSL_cleanse(salt, sizeof(salt));
+    if (out_seed == nullptr) return false;
+    memset(out_seed, 0, 64);
+    std::string normalized_mnemonic;
+    std::string normalized_passphrase;
+    if (!normalize_nfkd(mnemonic, normalized_mnemonic) ||
+        !normalize_nfkd(passphrase != nullptr ? passphrase : "", normalized_passphrase) ||
+        normalized_mnemonic.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+        normalized_passphrase.size() > static_cast<size_t>(std::numeric_limits<int>::max()) - 8) {
+        if (!normalized_mnemonic.empty()) OPENSSL_cleanse(normalized_mnemonic.data(), normalized_mnemonic.size());
+        if (!normalized_passphrase.empty()) OPENSSL_cleanse(normalized_passphrase.data(), normalized_passphrase.size());
+        return false;
+    }
+    std::string salt = "mnemonic" + normalized_passphrase;
+    const bool ok = PKCS5_PBKDF2_HMAC(
+        normalized_mnemonic.data(), static_cast<int>(normalized_mnemonic.size()),
+        reinterpret_cast<const unsigned char*>(salt.data()), static_cast<int>(salt.size()),
+        2048, EVP_sha512(), 64, out_seed) == 1;
+    OPENSSL_cleanse(normalized_mnemonic.data(), normalized_mnemonic.size());
+    OPENSSL_cleanse(normalized_passphrase.data(), normalized_passphrase.size());
+    OPENSSL_cleanse(salt.data(), salt.size());
+    if (!ok) OPENSSL_cleanse(out_seed, 64);
+    return ok;
 }
 
-void bip_calculation_from_seed(
+bool bip_calculation_from_seed(
     const unsigned char seed[64],
     int purpose,
     char* out_account_prv,
     char* out_account_pub)
 {
-    unsigned char m_priv[32], m_chain[32];
+    if (out_account_prv == nullptr || out_account_pub == nullptr) return false;
+    out_account_prv[0] = '\0';
+    out_account_pub[0] = '\0';
+    if (seed == nullptr || (purpose != 44 && purpose != 49 && purpose != 84)) return false;
+    unsigned char m_priv[32] = {0}, m_chain[32] = {0};
     unsigned char p1_priv[32], p1_chain[32];
     unsigned char p2_priv[32], p2_chain[32], p2_pub[33], p2_fingerprint[4];
     unsigned char p3_priv[32], p3_chain[32], p3_pub[33];
@@ -356,13 +443,24 @@ void bip_calculation_from_seed(
     }
 
     bip32_get_master_key(seed, m_priv, m_chain);
-
-    bip32_ckd_priv_hardened(m_priv, m_chain, static_cast<unsigned int>(purpose) + 0x80000000U, p1_priv, p1_chain);
-    bip32_ckd_priv_hardened(p1_priv, p1_chain, 0x80000000U, p2_priv, p2_chain);
-    get_public_key_and_fingerprint(p2_priv, p2_pub, p2_fingerprint);
-
-    bip32_ckd_priv_hardened(p2_priv, p2_chain, 0x80000000U, p3_priv, p3_chain);
-    get_public_key_and_fingerprint(p3_priv, p3_pub, nullptr);
+    BIGNUM* master = BN_bin2bn(m_priv, 32, nullptr);
+    BIGNUM* order = nullptr;
+    BN_hex2bn(&order, SECP256K1_N);
+    bool ok = master != nullptr && order != nullptr && !BN_is_zero(master) && BN_cmp(master, order) < 0;
+    BN_clear_free(master);
+    BN_free(order);
+    if (ok) ok = bip32_ckd_priv_hardened(m_priv, m_chain, static_cast<unsigned int>(purpose) + 0x80000000U, p1_priv, p1_chain);
+    if (ok) ok = bip32_ckd_priv_hardened(p1_priv, p1_chain, 0x80000000U, p2_priv, p2_chain);
+    if (ok) {
+    ok = get_public_key_and_fingerprint(p2_priv, p2_pub, p2_fingerprint);
+    }
+    if (ok) {
+    ok = bip32_ckd_priv_hardened(p2_priv, p2_chain, 0x80000000U, p3_priv, p3_chain);
+    }
+    if (ok) {
+    ok = get_public_key_and_fingerprint(p3_priv, p3_pub, nullptr);
+    }
+    if (ok) {
 
     bytes[4] = 0x03;
     memcpy(&bytes[5], p2_fingerprint, 4);
@@ -380,6 +478,10 @@ void bip_calculation_from_seed(
     memcpy(bytes, v.pub, 4);
     memcpy(&bytes[45], p3_pub, 33);
     base58_encode_check(bytes, 78, out_account_pub);
+    } else {
+        out_account_prv[0] = '\0';
+        out_account_pub[0] = '\0';
+    }
 
     OPENSSL_cleanse(m_priv, sizeof(m_priv));
     OPENSSL_cleanse(m_chain, sizeof(m_chain));
@@ -390,18 +492,22 @@ void bip_calculation_from_seed(
     OPENSSL_cleanse(p3_priv, sizeof(p3_priv));
     OPENSSL_cleanse(p3_chain, sizeof(p3_chain));
     OPENSSL_cleanse(bytes, sizeof(bytes));
+    return ok;
 }
 
-void bip_Calculation(
+bool bip_Calculation(
     const char* mnemonic,
     int purpose,
     char* out_account_prv,
     char* out_account_pub)
 {
-    unsigned char seed[64];
-    bitcoin_mnemonic_to_seed(mnemonic, "", seed);
-    bip_calculation_from_seed(seed, purpose, out_account_prv, out_account_pub);
+    if (out_account_prv == nullptr || out_account_pub == nullptr) return false;
+    unsigned char seed[64] = {0};
+    const bool ok = bitcoin_mnemonic_to_seed(mnemonic, "", seed) &&
+        bip_calculation_from_seed(seed, purpose, out_account_prv, out_account_pub);
     OPENSSL_cleanse(seed, sizeof(seed));
+    if (!ok) { out_account_prv[0] = '\0'; out_account_pub[0] = '\0'; }
+    return ok;
 }
 
 bool is_openssl_salted(const unsigned char* data, size_t len)
@@ -424,7 +530,8 @@ bool aes256_cbc_encrypt_openssl(
     if (out_data == nullptr || out_len == nullptr || password == nullptr) {
         return false;
     }
-    if (plaintext_len > 0 && plaintext == nullptr) {
+    if ((plaintext_len > 0 && plaintext == nullptr) || plaintext_len > INT_MAX ||
+        password_len > INT_MAX || plaintext_len > std::numeric_limits<size_t>::max() - OPENSSL_HEADER_LEN - 16) {
         return false;
     }
 
@@ -488,12 +595,12 @@ bool aes256_cbc_decrypt_openssl(
     size_t* out_len)
 {
     if (!is_openssl_salted(ciphertext, ciphertext_len) ||
-        out_data == nullptr || out_len == nullptr || password == nullptr) {
+        out_data == nullptr || out_len == nullptr || password == nullptr || password_len > INT_MAX) {
         return false;
     }
 
     const size_t body_len = ciphertext_len - OPENSSL_HEADER_LEN;
-    if (body_len == 0 || (body_len % 16) != 0 || out_capacity < body_len) {
+    if (body_len == 0 || (body_len % 16) != 0 || body_len > INT_MAX || out_capacity < body_len) {
         return false;
     }
 

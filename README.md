@@ -11,6 +11,7 @@ message input with SHA-256 to derive 32-byte entropy.
 - CMake 3.16 or newer
 - A C++17 compiler
 - OpenSSL development files (the Crypto library)
+- ICU development files (Unicode NFKD normalization for BIP39 seed generation)
 - wxWidgets 3.x development files (optional; required only to build `bip39gui`)
 - `libqrencode` development files (required when building `bip39gui`)
 
@@ -46,7 +47,7 @@ Additional UI features:
 - **QR code icon buttons** beside the mnemonic and each extended key (`xprv`, `xpub`, `yprv`, `ypub`, `zprv`, `zpub`) open a scannable QR code dialog.
 - **Help → About...** (`F1`) shows application info and the MIT License.
 
-Encrypted files use the standard OpenSSL `Salted__` format with PBKDF2-HMAC-SHA256 (10,000 iterations), so they can also be decrypted or created from the command line:
+Encrypted files use the OpenSSL-compatible `Salted__` format with PBKDF2-HMAC-SHA256 (10,000 iterations), so they can also be decrypted or created from the command line. This legacy interoperable format uses unauthenticated CBC and a low iteration count; use it only for test data, not as protection for real wallet backups:
 
 ```sh
 openssl enc -d -aes-256-cbc -pbkdf2 -in entropy.bin -out entropy_plain.bin
