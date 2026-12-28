@@ -38,6 +38,7 @@ BIP49, and BIP84 account extended keys update automatically.
 
 Additional UI features:
 
+- **Generate** button beside the entropy box generates 32 bytes of cryptographically secure random entropy (OpenSSL `RAND_bytes`) and derives the 24-word mnemonic and BIP44/49/84 keys.
 - **File → Open Entropy File (32 bytes)...** (`Ctrl+O`) loads a raw or AES-256-CBC encrypted 32-byte entropy file such as `entropy.bin`.
 - **File → Open Mnemonic File...** (`Ctrl+M`) loads and validates a plain or AES-256-CBC encrypted 12- or 24-word mnemonic text file such as `mnemonic.txt`.
 - **File → Save Entropy to .bin File...** (`Ctrl+S`) saves the current entropy (32 bytes, or 16 bytes for a 12-word mnemonic) and asks whether to encrypt it with OpenSSL AES-256-CBC.

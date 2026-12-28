@@ -8,6 +8,8 @@ void sha256_hash(
     size_t len,
     unsigned char out_hash[32]);
 
+bool generate_random_entropy(unsigned char out_entropy[32]);
+
 void entropy_to_mnemonic(
     const unsigned char entropy[32],
     char* out_mnemonic);

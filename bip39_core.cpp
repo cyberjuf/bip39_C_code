@@ -191,6 +191,14 @@ void sha256_hash(const unsigned char* data, size_t len, unsigned char out_hash[3
     EVP_MD_CTX_free(mdctx);
 }
 
+bool generate_random_entropy(unsigned char out_entropy[32])
+{
+    if (out_entropy == nullptr) {
+        return false;
+    }
+    return RAND_bytes(out_entropy, 32) == 1;
+}
+
 void entropy_to_mnemonic(const unsigned char entropy[32], char* out_mnemonic)
 {
     unsigned char hash[32];

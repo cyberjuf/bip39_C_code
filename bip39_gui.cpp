@@ -387,8 +387,11 @@ public:
             wxDefaultPosition, wxDefaultSize,
             wxTE_READONLY);
         m_entropyOutput->SetFont(monoFont);
+        auto* generateEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), wxID_ANY, "Generate");
+        generateEntropyBtn->SetToolTip("Generate 32 bytes of cryptographically secure random entropy");
         auto* copyEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), wxID_ANY, "Copy");
         m_entropyBox->Add(m_entropyOutput, 1, wxALIGN_CENTER_VERTICAL | wxALL, 6);
+        m_entropyBox->Add(generateEntropyBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
         m_entropyBox->Add(copyEntropyBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
 
         root->Add(m_entropyBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
@@ -486,6 +489,9 @@ public:
         clearBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             m_messageInput->Clear();
             m_messageInput->SetFocus();
+        });
+        generateEntropyBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            OnGenerateRandomEntropy();
         });
         copyEntropyBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             CopyToClipboard(m_entropyOutput->GetValue(), "Entropy");
@@ -754,6 +760,37 @@ private:
         } else {
             SetStatusText(wxString::Format("Saved unencrypted %s to %s.", label, filename));
         }
+    }
+
+    void OnGenerateRandomEntropy()
+    {
+        unsigned char entropy[32];
+        if (!generate_random_entropy(entropy)) {
+            OPENSSL_cleanse(entropy, sizeof(entropy));
+            wxMessageBox("Failed to generate random entropy from OpenSSL.", "Error",
+                         wxOK | wxICON_ERROR, this);
+            return;
+        }
+
+        std::memcpy(m_entropy, entropy, 32);
+        m_entropyLen = 32;
+        m_messageInput->ChangeValue("");
+        m_lengthLabel->SetLabel("Source: random (32 bytes, CSPRNG)");
+        m_entropyBox->GetStaticBox()->SetLabel("Entropy (random, 32 bytes hex)");
+        m_mnemonicBox->GetStaticBox()->SetLabel("Mnemonic (24 words)");
+        m_entropyOutput->ChangeValue(BytesToHexUpper(entropy, 32));
+
+        char mnemonic[1024] = {0};
+        entropy_to_mnemonic(entropy, mnemonic);
+        m_mnemonicOutput->ChangeValue(wxString::FromUTF8(mnemonic));
+
+        PopulateKeysFromMnemonic(mnemonic);
+        SetQrButtonsEnabled(true);
+
+        OPENSSL_cleanse(entropy, sizeof(entropy));
+        OPENSSL_cleanse(mnemonic, sizeof(mnemonic));
+
+        SetStatusText("Generated 32 bytes of random entropy.");
     }
 
     void OnSaveEntropyFile()
