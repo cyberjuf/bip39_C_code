@@ -509,6 +509,7 @@ public:
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnSaveMnemonicFile(); }, ID_SAVE_MNEMONIC);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(true); }, wxID_EXIT);
         Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnAbout(); }, wxID_ABOUT);
+        OnGenerateRandomEntropy();
 
         m_messageInput->SetFocus();
     }
