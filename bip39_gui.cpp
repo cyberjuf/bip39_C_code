@@ -51,6 +51,22 @@ enum MenuId {
     ID_SAVE_MNEMONIC,
 };
 
+enum ControlId {
+    ID_QR_COPY = wxID_HIGHEST + 20,
+    ID_MESSAGE_INPUT,
+    ID_CLEAR_MESSAGE,
+    ID_GENERATE_ENTROPY,
+    ID_COPY_ENTROPY,
+    ID_COPY_MNEMONIC,
+    ID_MNEMONIC_QR,
+    ID_XPRV_QR,
+    ID_XPUB_QR,
+    ID_YPRV_QR,
+    ID_YPUB_QR,
+    ID_ZPRV_QR,
+    ID_ZPUB_QR,
+};
+
 class EncryptPasswordDialog final : public wxDialog {
 public:
     explicit EncryptPasswordDialog(wxWindow* parent)
@@ -83,25 +99,6 @@ public:
         auto* buttons = CreateSeparatedButtonSizer(wxOK | wxCANCEL);
         root->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
 
-        Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            const wxString pw1 = m_password->GetValue();
-            const wxString pw2 = m_confirm->GetValue();
-            if (pw1.IsEmpty()) {
-                wxMessageBox("Password cannot be empty.", "Invalid Password",
-                             wxOK | wxICON_WARNING, this);
-                m_password->SetFocus();
-                return;
-            }
-            if (pw1 != pw2) {
-                wxMessageBox("Passwords do not match.", "Invalid Password",
-                             wxOK | wxICON_WARNING, this);
-                m_confirm->Clear();
-                m_confirm->SetFocus();
-                return;
-            }
-            EndModal(wxID_OK);
-        }, wxID_OK);
-
         SetSizerAndFit(root);
         CentreOnParent();
         m_password->SetFocus();
@@ -119,10 +116,33 @@ public:
         }
     }
 
-private:
+public:
+    void OnAccept(wxCommandEvent&)
+    {
+        const wxString pw1 = m_password->GetValue();
+        const wxString pw2 = m_confirm->GetValue();
+        if (pw1.IsEmpty()) {
+            wxMessageBox("Password cannot be empty.", "Invalid Password", wxOK | wxICON_WARNING, this);
+            m_password->SetFocus();
+            return;
+        }
+        if (pw1 != pw2) {
+            wxMessageBox("Passwords do not match.", "Invalid Password", wxOK | wxICON_WARNING, this);
+            m_confirm->Clear();
+            m_confirm->SetFocus();
+            return;
+        }
+        EndModal(wxID_OK);
+    }
+
     wxTextCtrl* m_password = nullptr;
     wxTextCtrl* m_confirm = nullptr;
+    wxDECLARE_EVENT_TABLE();
 };
+
+wxBEGIN_EVENT_TABLE(EncryptPasswordDialog, wxDialog)
+    EVT_BUTTON(wxID_OK, EncryptPasswordDialog::OnAccept)
+wxEND_EVENT_TABLE()
 
 wxString BytesToHexUpper(const unsigned char* data, size_t len)
 {
@@ -306,26 +326,36 @@ public:
         }
 
         auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-        auto* copyBtn = new wxButton(this, wxID_ANY, "Copy");
+        auto* copyBtn = new wxButton(this, ID_QR_COPY, "Copy");
         auto* closeBtn = new wxButton(this, wxID_CLOSE, "Close");
         btnRow->Add(copyBtn, 0, wxRIGHT, 8);
         btnRow->Add(closeBtn, 0);
         root->Add(btnRow, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 12);
 
-        copyBtn->Bind(wxEVT_BUTTON, [this, value](wxCommandEvent&) {
-            if (wxTheClipboard->Open()) {
-                wxTheClipboard->SetData(new wxTextDataObject(value));
-                wxTheClipboard->Close();
-            }
-        });
-        closeBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            EndModal(wxID_CLOSE);
-        });
+        m_value = value;
 
         SetSizerAndFit(root);
         CentreOnParent();
     }
+
+public:
+    void OnCopy(wxCommandEvent&)
+    {
+        if (wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(m_value));
+            wxTheClipboard->Close();
+        }
+    }
+    void OnClose(wxCommandEvent&) { EndModal(wxID_CLOSE); }
+
+    wxString m_value;
+    wxDECLARE_EVENT_TABLE();
 };
+
+wxBEGIN_EVENT_TABLE(QrCodeDialog, wxDialog)
+    EVT_BUTTON(ID_QR_COPY, QrCodeDialog::OnCopy)
+    EVT_BUTTON(wxID_CLOSE, QrCodeDialog::OnClose)
+wxEND_EVENT_TABLE()
 
 } // namespace
 
@@ -364,7 +394,7 @@ public:
         // 1. Message input box (SHA-256 -> 32-byte entropy)
         auto* msgBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Message (SHA-256 hashed to entropy)");
         m_messageInput = new wxTextCtrl(
-            msgBox->GetStaticBox(), wxID_ANY, "",
+            msgBox->GetStaticBox(), ID_MESSAGE_INPUT, "",
             wxDefaultPosition, wxSize(-1, 66),
             wxTE_MULTILINE);
         m_messageInput->SetHint("Type a message here to hash with SHA-256 into 32-byte entropy...");
@@ -373,7 +403,7 @@ public:
         auto* msgMetaRow = new wxBoxSizer(wxHORIZONTAL);
         m_lengthLabel = new wxStaticText(
             msgBox->GetStaticBox(), wxID_ANY, "Input length: 0 bytes");
-        auto* clearBtn = new wxButton(msgBox->GetStaticBox(), wxID_ANY, "Clear");
+        auto* clearBtn = new wxButton(msgBox->GetStaticBox(), ID_CLEAR_MESSAGE, "Clear");
         msgMetaRow->Add(m_lengthLabel, 1, wxALIGN_CENTER_VERTICAL);
         msgMetaRow->Add(clearBtn, 0, wxLEFT, 8);
         msgBox->Add(msgMetaRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
@@ -387,9 +417,9 @@ public:
             wxDefaultPosition, wxDefaultSize,
             wxTE_READONLY);
         m_entropyOutput->SetFont(monoFont);
-        auto* generateEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), wxID_ANY, "Generate");
+        auto* generateEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), ID_GENERATE_ENTROPY, "Generate");
         generateEntropyBtn->SetToolTip("Generate 32 bytes of cryptographically secure random entropy");
-        auto* copyEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), wxID_ANY, "Copy");
+        auto* copyEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), ID_COPY_ENTROPY, "Copy");
         m_entropyBox->Add(m_entropyOutput, 1, wxALIGN_CENTER_VERTICAL | wxALL, 6);
         m_entropyBox->Add(generateEntropyBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
         m_entropyBox->Add(copyEntropyBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
@@ -405,8 +435,8 @@ public:
         m_mnemonicOutput->SetFont(monoFont);
 
         auto* mnemonicBtnCol = new wxBoxSizer(wxVERTICAL);
-        auto* copyMnemonicBtn = new wxButton(m_mnemonicBox->GetStaticBox(), wxID_ANY, "Copy");
-        m_mnemonicQrBtn = CreateQrButton(m_mnemonicBox->GetStaticBox(), qrIcon, "Mnemonic");
+        auto* copyMnemonicBtn = new wxButton(m_mnemonicBox->GetStaticBox(), ID_COPY_MNEMONIC, "Copy");
+        m_mnemonicQrBtn = CreateQrButton(m_mnemonicBox->GetStaticBox(), qrIcon, "Mnemonic", ID_MNEMONIC_QR);
         mnemonicBtnCol->Add(copyMnemonicBtn, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 4);
         mnemonicBtnCol->Add(m_mnemonicQrBtn, 0, wxALIGN_CENTER_HORIZONTAL);
 
@@ -424,16 +454,17 @@ public:
             const char* label;
             const char* qrTitle;
             bool sensitive;
+            int qrId;
             wxTextCtrl** field;
             wxBitmapButton** qrBtn;
         };
         const std::array<KeyRowSpec, 6> rows = {{
-            {"BIP44 (m/44'/0'/0') xprv:", "BIP44 xprv", true, &m_xprvOutput, &m_xprvQrBtn},
-            {"BIP44 (m/44'/0'/0') xpub:", "BIP44 xpub", false, &m_xpubOutput, &m_xpubQrBtn},
-            {"BIP49 (m/49'/0'/0') yprv:", "BIP49 yprv", true, &m_yprvOutput, &m_yprvQrBtn},
-            {"BIP49 (m/49'/0'/0') ypub:", "BIP49 ypub", false, &m_ypubOutput, &m_ypubQrBtn},
-            {"BIP84 (m/84'/0'/0') zprv:", "BIP84 zprv", true, &m_zprvOutput, &m_zprvQrBtn},
-            {"BIP84 (m/84'/0'/0') zpub:", "BIP84 zpub", false, &m_zpubOutput, &m_zpubQrBtn},
+            {"BIP44 (m/44'/0'/0') xprv:", "BIP44 xprv", true, ID_XPRV_QR, &m_xprvOutput, &m_xprvQrBtn},
+            {"BIP44 (m/44'/0'/0') xpub:", "BIP44 xpub", false, ID_XPUB_QR, &m_xpubOutput, &m_xpubQrBtn},
+            {"BIP49 (m/49'/0'/0') yprv:", "BIP49 yprv", true, ID_YPRV_QR, &m_yprvOutput, &m_yprvQrBtn},
+            {"BIP49 (m/49'/0'/0') ypub:", "BIP49 ypub", false, ID_YPUB_QR, &m_ypubOutput, &m_ypubQrBtn},
+            {"BIP84 (m/84'/0'/0') zprv:", "BIP84 zprv", true, ID_ZPRV_QR, &m_zprvOutput, &m_zprvQrBtn},
+            {"BIP84 (m/84'/0'/0') zpub:", "BIP84 zpub", false, ID_ZPUB_QR, &m_zpubOutput, &m_zpubQrBtn},
         }};
 
         for (const auto& row : rows) {
@@ -444,7 +475,7 @@ public:
                 wxTE_READONLY);
             field->SetFont(monoFont);
             field->SetMinSize(wxSize(keyFieldWidth, -1));
-            auto* qrBtn = CreateQrButton(keysBox->GetStaticBox(), qrIcon, row.qrTitle);
+            auto* qrBtn = CreateQrButton(keysBox->GetStaticBox(), qrIcon, row.qrTitle, row.qrId);
             const int rowHeight = std::max(26, field->GetBestSize().GetHeight());
             qrBtn->SetMinSize(wxSize(rowHeight, rowHeight));
 
@@ -455,9 +486,6 @@ public:
             grid->Add(field, 1, wxEXPAND | wxALIGN_CENTER_VERTICAL);
             grid->Add(qrBtn, 0, wxALIGN_CENTER_VERTICAL);
 
-            qrBtn->Bind(wxEVT_BUTTON, [this, field, title = wxString(row.qrTitle), sensitive = row.sensitive](wxCommandEvent&) {
-                ShowQrForText(title, field->GetValue(), sensitive);
-            });
         }
 
         keysBox->Add(grid, 0, wxEXPAND | wxALL, 6);
@@ -482,33 +510,6 @@ public:
         SetStatusText("Ready — type a message or open an entropy/mnemonic file from the File menu.");
         SetQrButtonsEnabled(false);
 
-        // Bind events
-        m_messageInput->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
-            UpdateFromMessage();
-        });
-        clearBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            m_messageInput->Clear();
-            m_messageInput->SetFocus();
-        });
-        generateEntropyBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            OnGenerateRandomEntropy();
-        });
-        copyEntropyBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            CopyToClipboard(m_entropyOutput->GetValue(), "Entropy");
-        });
-        copyMnemonicBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            CopyToClipboard(m_mnemonicOutput->GetValue(), "Mnemonic");
-        });
-        m_mnemonicQrBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-            ShowQrForText("Mnemonic", m_mnemonicOutput->GetValue(), true);
-        });
-
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnOpenEntropyFile(); }, ID_OPEN_ENTROPY);
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnOpenMnemonicFile(); }, ID_OPEN_MNEMONIC);
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnSaveEntropyFile(); }, ID_SAVE_ENTROPY);
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnSaveMnemonicFile(); }, ID_SAVE_MNEMONIC);
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(true); }, wxID_EXIT);
-        Bind(wxEVT_MENU, [this](wxCommandEvent&) { OnAbout(); }, wxID_ABOUT);
         OnGenerateRandomEntropy();
 
         m_messageInput->SetFocus();
@@ -540,9 +541,9 @@ private:
         SetMenuBar(menuBar);
     }
 
-    wxBitmapButton* CreateQrButton(wxWindow* parent, const wxBitmapBundle& icon, const char* label)
+    wxBitmapButton* CreateQrButton(wxWindow* parent, const wxBitmapBundle& icon, const char* label, int id)
     {
-        auto* btn = new wxBitmapButton(parent, wxID_ANY, icon, wxDefaultPosition, wxDefaultSize,
+        auto* btn = new wxBitmapButton(parent, id, icon, wxDefaultPosition, wxDefaultSize,
                                        wxBU_AUTODRAW);
         btn->SetToolTip(wxString::Format("Show QR code for %s", label));
         return btn;
@@ -1062,6 +1063,36 @@ private:
         }
     }
 
+    void OnMessageChanged(wxCommandEvent&) { UpdateFromMessage(); }
+    void OnClearMessage(wxCommandEvent&)
+    {
+        m_messageInput->Clear();
+        m_messageInput->SetFocus();
+    }
+    void OnCopyEntropy(wxCommandEvent&) { CopyToClipboard(m_entropyOutput->GetValue(), "Entropy"); }
+    void OnCopyMnemonic(wxCommandEvent&) { CopyToClipboard(m_mnemonicOutput->GetValue(), "Mnemonic"); }
+    void OnShowQr(wxCommandEvent& event)
+    {
+        switch (event.GetId()) {
+            case ID_MNEMONIC_QR:
+                ShowQrForText("Mnemonic", m_mnemonicOutput->GetValue(), true);
+                break;
+            case ID_XPRV_QR: ShowQrForText("BIP44 xprv", m_xprvOutput->GetValue(), true); break;
+            case ID_XPUB_QR: ShowQrForText("BIP44 xpub", m_xpubOutput->GetValue(), false); break;
+            case ID_YPRV_QR: ShowQrForText("BIP49 yprv", m_yprvOutput->GetValue(), true); break;
+            case ID_YPUB_QR: ShowQrForText("BIP49 ypub", m_ypubOutput->GetValue(), false); break;
+            case ID_ZPRV_QR: ShowQrForText("BIP84 zprv", m_zprvOutput->GetValue(), true); break;
+            case ID_ZPUB_QR: ShowQrForText("BIP84 zpub", m_zpubOutput->GetValue(), false); break;
+        }
+    }
+    void OnExit(wxCommandEvent&) { Close(true); }
+    void OnGenerateEntropyEvent(wxCommandEvent&) { OnGenerateRandomEntropy(); }
+    void OnOpenEntropyEvent(wxCommandEvent&) { OnOpenEntropyFile(); }
+    void OnOpenMnemonicEvent(wxCommandEvent&) { OnOpenMnemonicFile(); }
+    void OnSaveEntropyEvent(wxCommandEvent&) { OnSaveEntropyFile(); }
+    void OnSaveMnemonicEvent(wxCommandEvent&) { OnSaveMnemonicFile(); }
+    void OnAboutEvent(wxCommandEvent&) { OnAbout(); }
+
     wxStaticBoxSizer* m_entropyBox = nullptr;
     wxStaticBoxSizer* m_mnemonicBox = nullptr;
     wxTextCtrl* m_messageInput = nullptr;
@@ -1085,7 +1116,29 @@ private:
 
     unsigned char m_entropy[32] = {0};
     size_t m_entropyLen = 0;
+    wxDECLARE_EVENT_TABLE();
 };
+
+wxBEGIN_EVENT_TABLE(Bip39Frame, wxFrame)
+    EVT_TEXT(ID_MESSAGE_INPUT, Bip39Frame::OnMessageChanged)
+    EVT_BUTTON(ID_CLEAR_MESSAGE, Bip39Frame::OnClearMessage)
+    EVT_BUTTON(ID_GENERATE_ENTROPY, Bip39Frame::OnGenerateEntropyEvent)
+    EVT_BUTTON(ID_COPY_ENTROPY, Bip39Frame::OnCopyEntropy)
+    EVT_BUTTON(ID_COPY_MNEMONIC, Bip39Frame::OnCopyMnemonic)
+    EVT_BUTTON(ID_MNEMONIC_QR, Bip39Frame::OnShowQr)
+    EVT_BUTTON(ID_XPRV_QR, Bip39Frame::OnShowQr)
+    EVT_BUTTON(ID_XPUB_QR, Bip39Frame::OnShowQr)
+    EVT_BUTTON(ID_YPRV_QR, Bip39Frame::OnShowQr)
+    EVT_BUTTON(ID_YPUB_QR, Bip39Frame::OnShowQr)
+    EVT_BUTTON(ID_ZPRV_QR, Bip39Frame::OnShowQr)
+    EVT_BUTTON(ID_ZPUB_QR, Bip39Frame::OnShowQr)
+    EVT_MENU(ID_OPEN_ENTROPY, Bip39Frame::OnOpenEntropyEvent)
+    EVT_MENU(ID_OPEN_MNEMONIC, Bip39Frame::OnOpenMnemonicEvent)
+    EVT_MENU(ID_SAVE_ENTROPY, Bip39Frame::OnSaveEntropyEvent)
+    EVT_MENU(ID_SAVE_MNEMONIC, Bip39Frame::OnSaveMnemonicEvent)
+    EVT_MENU(wxID_EXIT, Bip39Frame::OnExit)
+    EVT_MENU(wxID_ABOUT, Bip39Frame::OnAboutEvent)
+wxEND_EVENT_TABLE()
 
 class Bip39App final : public wxApp {
 public:
