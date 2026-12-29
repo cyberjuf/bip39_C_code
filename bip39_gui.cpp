@@ -19,352 +19,407 @@
 
 #include "bip39_core.h"
 
-namespace {
-
-constexpr const char* kMitLicenseText =
-    "MIT License\n"
-    "\n"
-    "Copyright (c) 2026 cyberjuf\n"
-    "\n"
-    "Permission is hereby granted, free of charge, to any person obtaining a copy\n"
-    "of this software and associated documentation files (the \"Software\"), to deal\n"
-    "in the Software without restriction, including without limitation the rights\n"
-    "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n"
-    "copies of the Software, and to permit persons to whom the Software is\n"
-    "furnished to do so, subject to the following conditions:\n"
-    "\n"
-    "The above copyright notice and this permission notice shall be included in all\n"
-    "copies or substantial portions of the Software.\n"
-    "\n"
-    "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n"
-    "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n"
-    "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n"
-    "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n"
-    "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n"
-    "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n"
-    "SOFTWARE.";
-
-enum MenuId {
-    ID_OPEN_ENTROPY = wxID_HIGHEST + 1,
-    ID_OPEN_MNEMONIC,
-    ID_SAVE_ENTROPY,
-    ID_SAVE_MNEMONIC,
-};
-
-enum ControlId {
-    ID_QR_COPY = wxID_HIGHEST + 20,
-    ID_MESSAGE_INPUT,
-    ID_CLEAR_MESSAGE,
-    ID_GENERATE_ENTROPY,
-    ID_COPY_ENTROPY,
-    ID_COPY_MNEMONIC,
-    ID_MNEMONIC_QR,
-    ID_XPRV_QR,
-    ID_XPUB_QR,
-    ID_YPRV_QR,
-    ID_YPUB_QR,
-    ID_ZPRV_QR,
-    ID_ZPUB_QR,
-};
-
-class EncryptPasswordDialog final : public wxDialog {
-public:
-    explicit EncryptPasswordDialog(wxWindow* parent)
-        : wxDialog(parent, wxID_ANY, "Encrypt with OpenSSL AES-256-CBC",
-                   wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE)
-    {
-        auto* root = new wxBoxSizer(wxVERTICAL);
-
-        auto* info = new wxStaticText(
-            this, wxID_ANY,
-            "Enter a password to encrypt the file using AES-256-CBC\n"
-            "(OpenSSL PBKDF2-HMAC-SHA256, 10,000 iterations).");
-        root->Add(info, 0, wxALL, 12);
-
-        auto* grid = new wxFlexGridSizer(2, 2, 8, 8);
-        grid->AddGrowableCol(1, 1);
-
-        grid->Add(new wxStaticText(this, wxID_ANY, "Password:"), 0, wxALIGN_CENTER_VERTICAL);
-        m_password = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxSize(240, -1),
-                                    wxTE_PASSWORD);
-        grid->Add(m_password, 1, wxEXPAND);
-
-        grid->Add(new wxStaticText(this, wxID_ANY, "Confirm password:"), 0, wxALIGN_CENTER_VERTICAL);
-        m_confirm = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxSize(240, -1),
-                                   wxTE_PASSWORD);
-        grid->Add(m_confirm, 1, wxEXPAND);
-
-        root->Add(grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
-
-        auto* buttons = CreateSeparatedButtonSizer(wxOK | wxCANCEL);
-        root->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
-
-        SetSizerAndFit(root);
-        CentreOnParent();
-        m_password->SetFocus();
-    }
-
-    wxString GetPassword() const { return m_password->GetValue(); }
-
-    ~EncryptPasswordDialog() override
-    {
-        if (m_password != nullptr) {
-            m_password->ChangeValue("");
-        }
-        if (m_confirm != nullptr) {
-            m_confirm->ChangeValue("");
-        }
-    }
-
-public:
-    void OnAccept(wxCommandEvent&)
-    {
-        const wxString pw1 = m_password->GetValue();
-        const wxString pw2 = m_confirm->GetValue();
-        if (pw1.IsEmpty()) {
-            wxMessageBox("Password cannot be empty.", "Invalid Password", wxOK | wxICON_WARNING, this);
-            m_password->SetFocus();
-            return;
-        }
-        if (pw1 != pw2) {
-            wxMessageBox("Passwords do not match.", "Invalid Password", wxOK | wxICON_WARNING, this);
-            m_confirm->Clear();
-            m_confirm->SetFocus();
-            return;
-        }
-        EndModal(wxID_OK);
-    }
-
-    wxTextCtrl* m_password = nullptr;
-    wxTextCtrl* m_confirm = nullptr;
-    wxDECLARE_EVENT_TABLE();
-};
-
-wxBEGIN_EVENT_TABLE(EncryptPasswordDialog, wxDialog)
-    EVT_BUTTON(wxID_OK, EncryptPasswordDialog::OnAccept)
-wxEND_EVENT_TABLE()
-
-wxString BytesToHexUpper(const unsigned char* data, size_t len)
+namespace
 {
-    wxString hex;
-    hex.Alloc(len * 2);
-    char buf[3];
-    for (size_t i = 0; i < len; ++i) {
-        std::snprintf(buf, sizeof(buf), "%02X", data[i]);
-        hex += buf;
-    }
-    return hex;
-}
 
-wxBitmap MakeQrIconBitmap(int scale)
-{
-    // 15x15 stylized QR code matrix with three 5x5 finder patterns
-    static const char* const kPattern[15] = {
-        "#####.#.#.#####",
-        "#...#..#..#...#",
-        "#.#.#.#.#.#.#.#",
-        "#...#.#...#...#",
-        "#####.#.#.#####",
-        "......##.......",
-        "#.##.#.##.#.#.#",
-        ".#..###.##.#..#",
-        "###.#..#..#.##.",
-        "......##.#..#.#",
-        "#####.#.##.#.##",
-        "#...#..#.#.##..",
-        "#.#.#.#.##...#.",
-        "#...#.#..#.#.##",
-        "#####..##.#.#.#",
+    constexpr const char* kMitLicenseText =
+        "MIT License\n"
+        "\n"
+        "Copyright (c) 2026 cyberjuf\n"
+        "\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy\n"
+        "of this software and associated documentation files (the \"Software\"), to deal\n"
+        "in the Software without restriction, including without limitation the rights\n"
+        "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n"
+        "copies of the Software, and to permit persons to whom the Software is\n"
+        "furnished to do so, subject to the following conditions:\n"
+        "\n"
+        "The above copyright notice and this permission notice shall be included in all\n"
+        "copies or substantial portions of the Software.\n"
+        "\n"
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n"
+        "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n"
+        "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n"
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n"
+        "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n"
+        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n"
+        "SOFTWARE.";
+
+    enum MenuId
+    {
+        ID_OPEN_ENTROPY = wxID_HIGHEST + 1,
+        ID_OPEN_MNEMONIC,
+        ID_SAVE_ENTROPY,
+        ID_SAVE_MNEMONIC,
     };
 
-    constexpr int kGrid = 15;
-    constexpr int kBorder = 1;
-    const int size = (kGrid + 2 * kBorder) * scale;
+    enum ControlId
+    {
+        ID_QR_COPY = wxID_HIGHEST + 20,
+        ID_MESSAGE_INPUT,
+        ID_CLEAR_MESSAGE,
+        ID_GENERATE_ENTROPY,
+        ID_COPY_ENTROPY,
+        ID_COPY_MNEMONIC,
+        ID_MNEMONIC_QR,
+        ID_XPRV_QR,
+        ID_XPUB_QR,
+        ID_YPRV_QR,
+        ID_YPUB_QR,
+        ID_ZPRV_QR,
+        ID_ZPUB_QR,
+    };
 
-    wxImage img(size, size);
-    unsigned char* rgb = img.GetData();
-    std::memset(rgb, 255, static_cast<size_t>(size) * static_cast<size_t>(size) * 3);
+    class EncryptPasswordDialog final : public wxDialog
+    {
+    public:
+        explicit EncryptPasswordDialog(wxWindow* parent)
+        : wxDialog(parent, wxID_ANY, "Encrypt with OpenSSL AES-256-CBC",
+                   wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE)
+        {
+            auto* root = new wxBoxSizer(wxVERTICAL);
 
-    for (int y = 0; y < kGrid; ++y) {
-        for (int x = 0; x < kGrid; ++x) {
-            if (kPattern[y][x] != '#') {
-                continue;
+            auto* info = new wxStaticText(
+                this, wxID_ANY,
+                "Enter a password to encrypt the file using AES-256-CBC\n"
+                "(OpenSSL PBKDF2-HMAC-SHA256, 10,000 iterations).");
+            root->Add(info, 0, wxALL, 12);
+
+            auto* grid = new wxFlexGridSizer(2, 2, 8, 8);
+            grid->AddGrowableCol(1, 1);
+
+            grid->Add(new wxStaticText(this, wxID_ANY, "Password:"), 0, wxALIGN_CENTER_VERTICAL);
+            m_password = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxSize(240, -1),
+                                        wxTE_PASSWORD);
+            grid->Add(m_password, 1, wxEXPAND);
+
+            grid->Add(new wxStaticText(this, wxID_ANY, "Confirm password:"), 0, wxALIGN_CENTER_VERTICAL);
+            m_confirm = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxSize(240, -1),
+                                       wxTE_PASSWORD);
+            grid->Add(m_confirm, 1, wxEXPAND);
+
+            root->Add(grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+            auto* buttons = CreateSeparatedButtonSizer(wxOK | wxCANCEL);
+            root->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+            SetSizerAndFit(root);
+            CentreOnParent();
+            m_password->SetFocus();
+        }
+
+        wxString GetPassword() const
+        {
+            return m_password->GetValue();
+        }
+
+        ~EncryptPasswordDialog() override
+        {
+            if (m_password != nullptr)
+            {
+                m_password->ChangeValue("");
             }
-            for (int dy = 0; dy < scale; ++dy) {
-                for (int dx = 0; dx < scale; ++dx) {
-                    const int px = (x + kBorder) * scale + dx;
-                    const int py = (y + kBorder) * scale + dy;
-                    const size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(size) +
-                                        static_cast<size_t>(px)) * 3;
-                    rgb[idx] = 0x18;
-                    rgb[idx + 1] = 0x18;
-                    rgb[idx + 2] = 0x18;
+
+            if (m_confirm != nullptr)
+            {
+                m_confirm->ChangeValue("");
+            }
+        }
+
+    public:
+        void OnAccept(wxCommandEvent&)
+        {
+            const wxString pw1 = m_password->GetValue();
+            const wxString pw2 = m_confirm->GetValue();
+            if (pw1.IsEmpty())
+            {
+                wxMessageBox("Password cannot be empty.", "Invalid Password", wxOK | wxICON_WARNING, this);
+                m_password->SetFocus();
+                return;
+            }
+
+            if (pw1 != pw2)
+            {
+                wxMessageBox("Passwords do not match.", "Invalid Password", wxOK | wxICON_WARNING, this);
+                m_confirm->Clear();
+                m_confirm->SetFocus();
+                return;
+            }
+
+            EndModal(wxID_OK);
+        }
+
+        wxTextCtrl* m_password = nullptr;
+        wxTextCtrl* m_confirm = nullptr;
+
+        wxDECLARE_EVENT_TABLE();
+    };
+
+    wxBEGIN_EVENT_TABLE(EncryptPasswordDialog, wxDialog)
+    EVT_BUTTON(wxID_OK, EncryptPasswordDialog::OnAccept)
+    wxEND_EVENT_TABLE()
+
+    wxString BytesToHexUpper(const unsigned char* data, size_t len)
+    {
+        wxString hex;
+        hex.Alloc(len * 2);
+        char buf[3];
+        for (size_t i = 0; i < len; ++i)
+        {
+            std::snprintf(buf, sizeof(buf), "%02X", data[i]);
+            hex += buf;
+        }
+
+        return hex;
+    }
+
+    wxBitmap MakeQrIconBitmap(int scale)
+    {
+        // 15x15 stylized QR code matrix with three 5x5 finder patterns
+        static const char * const kPattern[15] = {
+            "#####.#.#.#####",
+            "#...#..#..#...#",
+            "#.#.#.#.#.#.#.#",
+            "#...#.#...#...#",
+            "#####.#.#.#####",
+            "......##.......",
+            "#.##.#.##.#.#.#",
+            ".#..###.##.#..#",
+            "###.#..#..#.##.",
+            "......##.#..#.#",
+            "#####.#.##.#.##",
+            "#...#..#.#.##..",
+            "#.#.#.#.##...#.",
+            "#...#.#..#.#.##",
+            "#####..##.#.#.#",
+        };
+
+        constexpr int kGrid = 15;
+        constexpr int kBorder = 1;
+        const int size = (kGrid + 2 * kBorder) * scale;
+
+        wxImage img(size, size);
+        unsigned char* rgb = img.GetData();
+        std::memset(rgb, 255, static_cast<size_t>(size) * static_cast<size_t>(size) * 3);
+
+        for (int y = 0; y < kGrid; ++y)
+        {
+            for (int x = 0; x < kGrid; ++x)
+            {
+                if (kPattern[y][x] != '#')
+                {
+                    continue;
+                }
+
+                for (int dy = 0; dy < scale; ++dy)
+                {
+                    for (int dx = 0; dx < scale; ++dx)
+                    {
+                        const int px = (x + kBorder) * scale + dx;
+                        const int py = (y + kBorder) * scale + dy;
+                        const size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(size) +
+                            static_cast<size_t>(px)) * 3;
+                        rgb[idx] = 0x18;
+                        rgb[idx + 1] = 0x18;
+                        rgb[idx + 2] = 0x18;
+                    }
                 }
             }
         }
+
+        return wxBitmap(img);
     }
 
-    return wxBitmap(img);
-}
-
-wxBitmapBundle MakeQrIconBundle()
-{
-    wxVector<wxBitmap> bitmaps;
-    bitmaps.push_back(MakeQrIconBitmap(1)); // 17x17 (1x)
-    bitmaps.push_back(MakeQrIconBitmap(2)); // 34x34 (2x HiDPI)
-    return wxBitmapBundle::FromBitmaps(bitmaps);
-}
-
-wxBitmap RenderQrCodeBitmap(const wxScopedCharBuffer& utf8, int targetSizePx)
-{
-    if (utf8.length() == 0) {
-        return wxNullBitmap;
+    wxBitmapBundle MakeQrIconBundle()
+    {
+        wxVector<wxBitmap> bitmaps;
+        bitmaps.push_back(MakeQrIconBitmap(1)); // 17x17 (1x)
+        bitmaps.push_back(MakeQrIconBitmap(2)); // 34x34 (2x HiDPI)
+        return wxBitmapBundle::FromBitmaps(bitmaps);
     }
 
-    QRcode* qr = QRcode_encodeString(utf8.data(), 0, QR_ECLEVEL_M, QR_MODE_8, 1);
-    if (qr == nullptr) {
-        return wxNullBitmap;
-    }
+    wxBitmap RenderQrCodeBitmap(const wxScopedCharBuffer& utf8, int targetSizePx)
+    {
+        if (utf8.length() == 0)
+        {
+            return wxNullBitmap;
+        }
 
-    constexpr int kQuietZone = 4;
-    const int modules = qr->width + 2 * kQuietZone;
-    const int scale = std::max(3, targetSizePx / modules);
-    const int imgSize = modules * scale;
+        QRcode* qr = QRcode_encodeString(utf8.data(), 0, QR_ECLEVEL_M, QR_MODE_8, 1);
+        if (qr == nullptr)
+        {
+            return wxNullBitmap;
+        }
 
-    wxImage img(imgSize, imgSize);
-    unsigned char* rgb = img.GetData();
-    std::memset(rgb, 255, static_cast<size_t>(imgSize) * static_cast<size_t>(imgSize) * 3);
+        constexpr int kQuietZone = 4;
+        const int modules = qr->width + 2 * kQuietZone;
+        const int scale = std::max(3, targetSizePx / modules);
+        const int imgSize = modules * scale;
 
-    for (int y = 0; y < qr->width; ++y) {
-        for (int x = 0; x < qr->width; ++x) {
-            if ((qr->data[y * qr->width + x] & 1) == 0) {
-                continue;
-            }
-            const int startX = (x + kQuietZone) * scale;
-            const int startY = (y + kQuietZone) * scale;
-            for (int dy = 0; dy < scale; ++dy) {
-                for (int dx = 0; dx < scale; ++dx) {
-                    const int px = startX + dx;
-                    const int py = startY + dy;
-                    const size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(imgSize) +
-                                        static_cast<size_t>(px)) * 3;
-                    rgb[idx] = 0;
-                    rgb[idx + 1] = 0;
-                    rgb[idx + 2] = 0;
+        wxImage img(imgSize, imgSize);
+        unsigned char* rgb = img.GetData();
+        std::memset(rgb, 255, static_cast<size_t>(imgSize) * static_cast<size_t>(imgSize) * 3);
+
+        for (int y = 0; y < qr->width; ++y)
+        {
+            for (int x = 0; x < qr->width; ++x)
+            {
+                if ((qr->data[y * qr->width + x] & 1) == 0)
+                {
+                    continue;
+                }
+
+                const int startX = (x + kQuietZone) * scale;
+                const int startY = (y + kQuietZone) * scale;
+                for (int dy = 0; dy < scale; ++dy)
+                {
+                    for (int dx = 0; dx < scale; ++dx)
+                    {
+                        const int px = startX + dx;
+                        const int py = startY + dy;
+                        const size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(imgSize) +
+                            static_cast<size_t>(px)) * 3;
+                        rgb[idx] = 0;
+                        rgb[idx + 1] = 0;
+                        rgb[idx + 2] = 0;
+                    }
                 }
             }
         }
+
+        QRcode_free(qr);
+        return wxBitmap(img);
     }
 
-    QRcode_free(qr);
-    return wxBitmap(img);
-}
-
-std::string NormalizeMnemonicText(const std::string& raw)
-{
-    std::string out;
-    out.reserve(raw.size());
-    bool inSpace = true; // skip leading whitespace
-    for (unsigned char ch : raw) {
-        if (std::isspace(ch)) {
-            if (!inSpace) {
-                out.push_back(' ');
-                inSpace = true;
+    std::string NormalizeMnemonicText(const std::string& raw)
+    {
+        std::string out;
+        out.reserve(raw.size());
+        bool inSpace = true; // skip leading whitespace
+        for (unsigned char ch : raw)
+        {
+            if (std::isspace(ch))
+            {
+                if (!inSpace)
+                {
+                    out.push_back(' ');
+                    inSpace = true;
+                }
             }
-        } else {
-            out.push_back(static_cast<char>(ch));
-            inSpace = false;
+            else
+            {
+                out.push_back(static_cast<char>(ch));
+                inSpace = false;
+            }
         }
-    }
-    if (!out.empty() && out.back() == ' ') {
-        out.pop_back();
-    }
-    return out;
-}
 
-class QrCodeDialog final : public wxDialog {
-public:
-    QrCodeDialog(wxWindow* parent, const wxString& title, const wxString& value, bool isSensitive)
+        if (!out.empty() && out.back() == ' ')
+        {
+            out.pop_back();
+        }
+
+        return out;
+    }
+
+    class QrCodeDialog final : public wxDialog
+    {
+    public:
+        QrCodeDialog(
+            wxWindow* parent,
+            const wxString& title,
+            const wxString& value,
+            bool isSensitive)
         : wxDialog(parent, wxID_ANY, "QR Code - " + title, wxDefaultPosition, wxDefaultSize,
                    wxDEFAULT_DIALOG_STYLE)
-    {
-        auto* root = new wxBoxSizer(wxVERTICAL);
+        {
+            auto* root = new wxBoxSizer(wxVERTICAL);
 
-        auto* header = new wxStaticText(this, wxID_ANY, title);
-        wxFont headerFont = header->GetFont();
-        headerFont.MakeBold();
-        header->SetFont(headerFont);
-        root->Add(header, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP | wxLEFT | wxRIGHT, 12);
+            auto* header = new wxStaticText(this, wxID_ANY, title);
+            wxFont headerFont = header->GetFont();
+            headerFont.MakeBold();
+            header->SetFont(headerFont);
+            root->Add(header, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP | wxLEFT | wxRIGHT, 12);
 
-        const wxScopedCharBuffer utf8 = value.ToUTF8();
-        const wxBitmap qrBmp = RenderQrCodeBitmap(utf8, 320);
-        if (qrBmp.IsOk()) {
-            auto* bmpCtrl = new wxStaticBitmap(this, wxID_ANY, qrBmp);
-            root->Add(bmpCtrl, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 12);
-        } else {
-            auto* errText = new wxStaticText(this, wxID_ANY, "Failed to generate QR code.");
-            root->Add(errText, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 20);
+            const wxScopedCharBuffer utf8 = value.ToUTF8();
+            const wxBitmap qrBmp = RenderQrCodeBitmap(utf8, 320);
+            if (qrBmp.IsOk())
+            {
+                auto* bmpCtrl = new wxStaticBitmap(this, wxID_ANY, qrBmp);
+                root->Add(bmpCtrl, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 12);
+            }
+            else
+            {
+                auto* errText = new wxStaticText(this, wxID_ANY, "Failed to generate QR code.");
+                root->Add(errText, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 20);
+            }
+
+            const wxFont monoFont(wxFontInfo(9).Family(wxFONTFAMILY_TELETYPE));
+            auto* textCtrl = new wxTextCtrl(
+                this, wxID_ANY, value,
+                wxDefaultPosition, wxSize(360, 62),
+                wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
+            textCtrl->SetFont(monoFont);
+            root->Add(textCtrl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+            if (isSensitive)
+            {
+                auto* warn = new wxStaticText(
+                    this, wxID_ANY,
+                    "Warning: Contains secret key material. Do not share or photograph for real funds.");
+                wxFont warnFont = warn->GetFont();
+                warnFont.SetPointSize(std::max(8, warnFont.GetPointSize() - 1));
+                warn->SetFont(warnFont);
+                warn->SetForegroundColour(wxColour(180, 40, 40));
+                root->Add(warn, 0, wxALIGN_CENTER_HORIZONTAL | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+            }
+
+            auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
+            auto* copyBtn = new wxButton(this, ID_QR_COPY, "Copy");
+            auto* closeBtn = new wxButton(this, wxID_CLOSE, "Close");
+            btnRow->Add(copyBtn, 0, wxRIGHT, 8);
+            btnRow->Add(closeBtn, 0);
+            root->Add(btnRow, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+
+            m_value = value;
+
+            SetSizerAndFit(root);
+            CentreOnParent();
         }
 
-        const wxFont monoFont(wxFontInfo(9).Family(wxFONTFAMILY_TELETYPE));
-        auto* textCtrl = new wxTextCtrl(
-            this, wxID_ANY, value,
-            wxDefaultPosition, wxSize(360, 62),
-            wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
-        textCtrl->SetFont(monoFont);
-        root->Add(textCtrl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
-
-        if (isSensitive) {
-            auto* warn = new wxStaticText(
-                this, wxID_ANY,
-                "Warning: Contains secret key material. Do not share or photograph for real funds.");
-            wxFont warnFont = warn->GetFont();
-            warnFont.SetPointSize(std::max(8, warnFont.GetPointSize() - 1));
-            warn->SetFont(warnFont);
-            warn->SetForegroundColour(wxColour(180, 40, 40));
-            root->Add(warn, 0, wxALIGN_CENTER_HORIZONTAL | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    public:
+        void OnCopy(wxCommandEvent&)
+        {
+            if (wxTheClipboard->Open())
+            {
+                wxTheClipboard->SetData(new wxTextDataObject(m_value));
+                wxTheClipboard->Close();
+            }
         }
 
-        auto* btnRow = new wxBoxSizer(wxHORIZONTAL);
-        auto* copyBtn = new wxButton(this, ID_QR_COPY, "Copy");
-        auto* closeBtn = new wxButton(this, wxID_CLOSE, "Close");
-        btnRow->Add(copyBtn, 0, wxRIGHT, 8);
-        btnRow->Add(closeBtn, 0);
-        root->Add(btnRow, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 12);
-
-        m_value = value;
-
-        SetSizerAndFit(root);
-        CentreOnParent();
-    }
-
-public:
-    void OnCopy(wxCommandEvent&)
-    {
-        if (wxTheClipboard->Open()) {
-            wxTheClipboard->SetData(new wxTextDataObject(m_value));
-            wxTheClipboard->Close();
+        void OnClose(wxCommandEvent&)
+        {
+            EndModal(wxID_CLOSE);
         }
-    }
-    void OnClose(wxCommandEvent&) { EndModal(wxID_CLOSE); }
 
-    wxString m_value;
-    wxDECLARE_EVENT_TABLE();
-};
+        wxString m_value;
 
-wxBEGIN_EVENT_TABLE(QrCodeDialog, wxDialog)
+        wxDECLARE_EVENT_TABLE();
+    };
+
+    wxBEGIN_EVENT_TABLE(QrCodeDialog, wxDialog)
     EVT_BUTTON(ID_QR_COPY, QrCodeDialog::OnCopy)
     EVT_BUTTON(wxID_CLOSE, QrCodeDialog::OnClose)
-wxEND_EVENT_TABLE()
+    wxEND_EVENT_TABLE()
 
 } // namespace
 
-class Bip39Frame final : public wxFrame {
+class Bip39Frame final : public wxFrame
+{
 public:
     Bip39Frame()
-        : wxFrame(nullptr, wxID_ANY, "BIP39 Tools - SHA-256 Entropy Generator",
-                  wxDefaultPosition, wxDefaultSize,
-                  wxDEFAULT_FRAME_STYLE & ~(wxRESIZE_BORDER | wxMAXIMIZE_BOX))
+    : wxFrame(nullptr, wxID_ANY, "BIP39 Tools - SHA-256 Entropy Generator",
+              wxDefaultPosition, wxDefaultSize,
+        wxDEFAULT_FRAME_STYLE & ~(wxRESIZE_BORDER | wxMAXIMIZE_BOX))
     {
         BuildMenuBar();
         CreateStatusBar();
@@ -417,7 +472,8 @@ public:
             wxDefaultPosition, wxDefaultSize,
             wxTE_READONLY);
         m_entropyOutput->SetFont(monoFont);
-        auto* generateEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), ID_GENERATE_ENTROPY, "Generate");
+        auto* generateEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), ID_GENERATE_ENTROPY,
+            "Generate");
         generateEntropyBtn->SetToolTip("Generate 32 bytes of cryptographically secure random entropy");
         auto* copyEntropyBtn = new wxButton(m_entropyBox->GetStaticBox(), ID_COPY_ENTROPY, "Copy");
         m_entropyBox->Add(m_entropyOutput, 1, wxALIGN_CENTER_VERTICAL | wxALL, 6);
@@ -450,24 +506,30 @@ public:
         auto* grid = new wxFlexGridSizer(6, 3, 4, 8);
         grid->AddGrowableCol(1, 1);
 
-        struct KeyRowSpec {
+        struct KeyRowSpec
+        {
             const char* label;
             const char* qrTitle;
             bool sensitive;
             int qrId;
-            wxTextCtrl** field;
-            wxBitmapButton** qrBtn;
+            wxTextCtrl**field;
+            wxBitmapButton**qrBtn;
         };
-        const std::array<KeyRowSpec, 6> rows = {{
-            {"BIP44 (m/44'/0'/0') xprv:", "BIP44 xprv", true, ID_XPRV_QR, &m_xprvOutput, &m_xprvQrBtn},
-            {"BIP44 (m/44'/0'/0') xpub:", "BIP44 xpub", false, ID_XPUB_QR, &m_xpubOutput, &m_xpubQrBtn},
-            {"BIP49 (m/49'/0'/0') yprv:", "BIP49 yprv", true, ID_YPRV_QR, &m_yprvOutput, &m_yprvQrBtn},
-            {"BIP49 (m/49'/0'/0') ypub:", "BIP49 ypub", false, ID_YPUB_QR, &m_ypubOutput, &m_ypubQrBtn},
-            {"BIP84 (m/84'/0'/0') zprv:", "BIP84 zprv", true, ID_ZPRV_QR, &m_zprvOutput, &m_zprvQrBtn},
-            {"BIP84 (m/84'/0'/0') zpub:", "BIP84 zpub", false, ID_ZPUB_QR, &m_zpubOutput, &m_zpubQrBtn},
+
+        const std::array<KeyRowSpec, 6> rows = {
+            {
+                {
+                    "BIP44 (m/44'/0'/0') xprv:", "BIP44 xprv", true, ID_XPRV_QR, &m_xprvOutput, &m_xprvQrBtn
+                },
+                    {"BIP44 (m/44'/0'/0') xpub:", "BIP44 xpub", false, ID_XPUB_QR, &m_xpubOutput, &m_xpubQrBtn},
+                    {"BIP49 (m/49'/0'/0') yprv:", "BIP49 yprv", true, ID_YPRV_QR, &m_yprvOutput, &m_yprvQrBtn},
+                    {"BIP49 (m/49'/0'/0') ypub:", "BIP49 ypub", false, ID_YPUB_QR, &m_ypubOutput, &m_ypubQrBtn},
+                    {"BIP84 (m/84'/0'/0') zprv:", "BIP84 zprv", true, ID_ZPRV_QR, &m_zprvOutput, &m_zprvQrBtn},
+                    {"BIP84 (m/84'/0'/0') zpub:", "BIP84 zpub", false, ID_ZPUB_QR, &m_zpubOutput, &m_zpubQrBtn},
         }};
 
-        for (const auto& row : rows) {
+        for (const auto& row : rows)
+        {
             auto* label = new wxStaticText(keysBox->GetStaticBox(), wxID_ANY, row.label);
             auto* field = new wxTextCtrl(
                 keysBox->GetStaticBox(), wxID_ANY, "",
@@ -541,10 +603,14 @@ private:
         SetMenuBar(menuBar);
     }
 
-    wxBitmapButton* CreateQrButton(wxWindow* parent, const wxBitmapBundle& icon, const char* label, int id)
+    wxBitmapButton* CreateQrButton(
+        wxWindow* parent,
+        const wxBitmapBundle& icon,
+        const char* label,
+        int id)
     {
         auto* btn = new wxBitmapButton(parent, id, icon, wxDefaultPosition, wxDefaultSize,
-                                       wxBU_AUTODRAW);
+            wxBU_AUTODRAW);
         btn->SetToolTip(wxString::Format("Show QR code for %s", label));
         return btn;
     }
@@ -558,7 +624,8 @@ private:
         m_ypubQrBtn->Enable(enabled);
         m_zprvQrBtn->Enable(enabled);
         m_zpubQrBtn->Enable(enabled);
-        if (auto* menuBar = GetMenuBar()) {
+        if (auto * menuBar = GetMenuBar())
+        {
             menuBar->Enable(ID_SAVE_ENTROPY, enabled);
             menuBar->Enable(ID_SAVE_MNEMONIC, enabled);
         }
@@ -586,7 +653,8 @@ private:
     void PopulateKeysFromMnemonic(const char* mnemonic)
     {
         unsigned char seed[64];
-        if (!bitcoin_mnemonic_to_seed(mnemonic, "", seed)) {
+        if (!bitcoin_mnemonic_to_seed(mnemonic, "", seed))
+        {
             OPENSSL_cleanse(seed, sizeof(seed));
             ClearOutputs();
             wxMessageBox("Failed to normalize the mnemonic or derive its seed.",
@@ -612,7 +680,8 @@ private:
         OPENSSL_cleanse(seed, sizeof(seed));
         OPENSSL_cleanse(prv, sizeof(prv));
         OPENSSL_cleanse(pub, sizeof(pub));
-        if (!ok) {
+        if (!ok)
+        {
             ClearOutputs();
             wxMessageBox("BIP32 key derivation failed. No keys were displayed.",
                          "Key Derivation Error", wxOK | wxICON_ERROR, this);
@@ -622,7 +691,8 @@ private:
     void UpdateFromMessage()
     {
         const wxString message = m_messageInput->GetValue();
-        if (message.IsEmpty()) {
+        if (message.IsEmpty())
+        {
             ClearOutputs();
             return;
         }
@@ -631,7 +701,8 @@ private:
         const auto* data = reinterpret_cast<const unsigned char*>(utf8.data());
         const size_t dataLen = utf8.length();
 
-        m_lengthLabel->SetLabel(wxString::Format("Input length: %zu byte%s", dataLen, dataLen == 1 ? "" : "s"));
+        m_lengthLabel->SetLabel(wxString::Format("Input length: %zu byte%s", dataLen,
+            dataLen == 1 ? "" : "s"));
         m_entropyBox->GetStaticBox()->SetLabel("Entropy (SHA-256, 32 bytes hex)");
         m_mnemonicBox->GetStaticBox()->SetLabel("Mnemonic (24 words)");
 
@@ -662,7 +733,8 @@ private:
         const wxString password = wxGetPasswordFromUser(
             "This file is encrypted with OpenSSL AES-256-CBC.\nEnter password to decrypt:",
             "Decrypt File", "", this);
-        if (password.IsEmpty()) {
+        if (password.IsEmpty())
+        {
             return false;
         }
 
@@ -674,7 +746,8 @@ private:
             pwUtf8.data(), pwUtf8.length(),
             outPlain.data(), outPlain.size(), &plainLen);
 
-        if (!ok) {
+        if (!ok)
+        {
             OPENSSL_cleanse(outPlain.data(), outPlain.size());
             outPlain.clear();
             wxMessageBox(
@@ -698,7 +771,8 @@ private:
         const int encryptChoice = wxMessageBox(
             wxString::Format("Do you want to encrypt this %s file with OpenSSL AES-256-CBC?", label),
             "Encrypt File?", wxYES_NO | wxCANCEL | wxICON_QUESTION, this);
-        if (encryptChoice == wxCANCEL) {
+        if (encryptChoice == wxCANCEL)
+        {
             return;
         }
 
@@ -707,47 +781,62 @@ private:
         const unsigned char* dataToWrite = plainData;
         size_t writeLen = plainLen;
 
-        if (shouldEncrypt) {
+        if (shouldEncrypt)
+        {
             EncryptPasswordDialog pwDlg(this);
-            if (pwDlg.ShowModal() != wxID_OK) {
+            if (pwDlg.ShowModal() != wxID_OK)
+            {
                 return;
             }
+
             const wxString password = pwDlg.GetPassword();
             const wxScopedCharBuffer pwUtf8 = password.ToUTF8();
 
             encrypted.resize(16 + plainLen + 16);
             size_t encLen = 0;
             if (!aes256_cbc_encrypt_openssl(
-                    plainData, plainLen,
-                    pwUtf8.data(), pwUtf8.length(),
-                    encrypted.data(), encrypted.size(), &encLen)) {
+                plainData, plainLen,
+                pwUtf8.data(), pwUtf8.length(),
+                encrypted.data(), encrypted.size(), &encLen))
+            {
                 OPENSSL_cleanse(encrypted.data(), encrypted.size());
                 wxMessageBox("Failed to encrypt file with AES-256-CBC.", "Encryption Error",
                              wxOK | wxICON_ERROR, this);
                 return;
             }
+
             encrypted.resize(encLen);
             dataToWrite = encrypted.data();
             writeLen = encrypted.size();
         }
 
         wxFileDialog dlg(
-            this, wxString::Format("Save %s", label), "", defaultFilename,
-            wildcard, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-        if (dlg.ShowModal() != wxID_OK) {
-            if (!encrypted.empty()) {
+            this,
+            wxString::Format("Save %s", label),
+            "",
+            defaultFilename,
+            wildcard,
+            wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (dlg.ShowModal() != wxID_OK)
+        {
+            if (!encrypted.empty())
+            {
                 OPENSSL_cleanse(encrypted.data(), encrypted.size());
             }
+
             return;
         }
 
         const wxString path = dlg.GetPath();
         const wxScopedCharBuffer pathUtf8 = path.ToUTF8();
         std::ofstream out(pathUtf8.data(), std::ios::binary | std::ios::trunc);
-        if (!out) {
-            if (!encrypted.empty()) {
+        if (!out)
+        {
+            if (!encrypted.empty())
+            {
                 OPENSSL_cleanse(encrypted.data(), encrypted.size());
             }
+
             wxMessageBox("Failed to open destination file for writing.", "Save Error",
                          wxOK | wxICON_ERROR, this);
             return;
@@ -757,20 +846,25 @@ private:
         const bool writeOk = out.good();
         out.close();
 
-        if (!encrypted.empty()) {
+        if (!encrypted.empty())
+        {
             OPENSSL_cleanse(encrypted.data(), encrypted.size());
         }
 
-        if (!writeOk) {
+        if (!writeOk)
+        {
             wxMessageBox("Failed while writing to the destination file.", "Save Error",
                          wxOK | wxICON_ERROR, this);
             return;
         }
 
         const wxString filename = wxFileName(path).GetFullName();
-        if (shouldEncrypt) {
+        if (shouldEncrypt)
+        {
             SetStatusText(wxString::Format("Saved AES-256-CBC encrypted %s to %s.", label, filename));
-        } else {
+        }
+        else
+        {
             SetStatusText(wxString::Format("Saved unencrypted %s to %s.", label, filename));
         }
     }
@@ -778,7 +872,8 @@ private:
     void OnGenerateRandomEntropy()
     {
         unsigned char entropy[32];
-        if (!generate_random_entropy(entropy)) {
+        if (!generate_random_entropy(entropy))
+        {
             OPENSSL_cleanse(entropy, sizeof(entropy));
             wxMessageBox("Failed to generate random entropy from OpenSSL.", "Error",
                          wxOK | wxICON_ERROR, this);
@@ -808,10 +903,12 @@ private:
 
     void OnSaveEntropyFile()
     {
-        if (m_entropyLen == 0) {
+        if (m_entropyLen == 0)
+        {
             SetStatusText("No entropy available to save.");
             return;
         }
+
         SaveDataWithOptionalEncryption(
             m_entropy, m_entropyLen,
             "entropy.bin",
@@ -822,10 +919,12 @@ private:
     void OnSaveMnemonicFile()
     {
         const wxString mnemonic = m_mnemonicOutput->GetValue();
-        if (mnemonic.IsEmpty()) {
+        if (mnemonic.IsEmpty())
+        {
             SetStatusText("No mnemonic available to save.");
             return;
         }
+
         const wxScopedCharBuffer utf8 = mnemonic.ToUTF8();
         std::vector<unsigned char> plain(utf8.length() + 1);
         std::memcpy(plain.data(), utf8.data(), utf8.length());
@@ -843,17 +942,22 @@ private:
     void OnOpenEntropyFile()
     {
         wxFileDialog dlg(
-            this, "Open 32-byte Entropy File", "", "",
+            this,
+            "Open 32-byte Entropy File",
+            "",
+            "",
             "Binary entropy files (*.bin)|*.bin|All files (*.*)|*.*",
             wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-        if (dlg.ShowModal() != wxID_OK) {
+        if (dlg.ShowModal() != wxID_OK)
+        {
             return;
         }
 
         const wxString path = dlg.GetPath();
         const wxScopedCharBuffer pathUtf8 = path.ToUTF8();
         std::ifstream file(pathUtf8.data(), std::ios::binary);
-        if (!file) {
+        if (!file)
+        {
             wxMessageBox("Failed to open the selected entropy file.", "Error", wxOK | wxICON_ERROR, this);
             return;
         }
@@ -868,21 +972,26 @@ private:
 
         bool wasEncrypted = false;
         std::vector<unsigned char> entropyData;
-        if (bytesRead != 32 && is_openssl_salted(fileData.data(), fileData.size())) {
+        if (bytesRead != 32 && is_openssl_salted(fileData.data(), fileData.size()))
+        {
             wasEncrypted = true;
-            if (!DecryptBufferWithPrompt(fileData.data(), fileData.size(), entropyData)) {
+            if (!DecryptBufferWithPrompt(fileData.data(), fileData.size(), entropyData))
+            {
                 return;
             }
-        } else {
+        }
+        else
+        {
             entropyData = std::move(fileData);
         }
 
-        if (tooLarge || entropyData.size() != 32) {
+        if (tooLarge || entropyData.size() != 32)
+        {
             const size_t actualLen = entropyData.size();
             OPENSSL_cleanse(entropyData.data(), entropyData.size());
             const wxString countText = (actualLen == kMaxEntropyFile)
-                ? wxString("more than 32")
-                : wxString::Format("%zu", actualLen);
+            ? wxString("more than 32")
+            : wxString::Format("%zu", actualLen);
             wxMessageBox(
                 wxString::Format("Expected exactly 32 bytes of entropy, but got %s bytes.", countText),
                 "Invalid Entropy File", wxOK | wxICON_ERROR, this);
@@ -916,17 +1025,22 @@ private:
     void OnOpenMnemonicFile()
     {
         wxFileDialog dlg(
-            this, "Open BIP39 Mnemonic File", "", "",
+            this,
+            "Open BIP39 Mnemonic File",
+            "",
+            "",
             "Text files (*.txt)|*.txt|All files (*.*)|*.*",
             wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-        if (dlg.ShowModal() != wxID_OK) {
+        if (dlg.ShowModal() != wxID_OK)
+        {
             return;
         }
 
         const wxString path = dlg.GetPath();
         const wxScopedCharBuffer pathUtf8 = path.ToUTF8();
         std::ifstream file(pathUtf8.data(), std::ios::binary);
-        if (!file) {
+        if (!file)
+        {
             wxMessageBox("Failed to open the selected mnemonic file.", "Error", wxOK | wxICON_ERROR, this);
             return;
         }
@@ -938,7 +1052,8 @@ private:
         const bool tooLarge = bytesRead == kMaxMnemonicFile && file.peek() != EOF;
         fileData.resize(bytesRead);
         file.close();
-        if (tooLarge) {
+        if (tooLarge)
+        {
             OPENSSL_cleanse(fileData.data(), fileData.size());
             wxMessageBox("The selected mnemonic file exceeds the 4096-byte limit.",
                          "Invalid Mnemonic File", wxOK | wxICON_ERROR, this);
@@ -947,12 +1062,16 @@ private:
 
         bool wasEncrypted = false;
         std::vector<unsigned char> plainData;
-        if (is_openssl_salted(fileData.data(), fileData.size())) {
+        if (is_openssl_salted(fileData.data(), fileData.size()))
+        {
             wasEncrypted = true;
-            if (!DecryptBufferWithPrompt(fileData.data(), fileData.size(), plainData)) {
+            if (!DecryptBufferWithPrompt(fileData.data(), fileData.size(), plainData))
+            {
                 return;
             }
-        } else {
+        }
+        else
+        {
             plainData = std::move(fileData);
         }
 
@@ -962,38 +1081,45 @@ private:
         std::string cleaned = NormalizeMnemonicText(raw);
         OPENSSL_cleanse(raw.data(), raw.size());
 
-        if (cleaned.empty()) {
-            wxMessageBox("The selected mnemonic file is empty.", "Invalid Mnemonic File", wxOK | wxICON_ERROR, this);
+        if (cleaned.empty())
+        {
+            wxMessageBox("The selected mnemonic file is empty.", "Invalid Mnemonic File", wxOK | wxICON_ERROR,
+                this);
             return;
         }
 
-        if (cleaned.size() >= 1024) {
+        if (cleaned.size() >= 1024)
+        {
             OPENSSL_cleanse(cleaned.data(), cleaned.size());
-            wxMessageBox("The selected mnemonic file is too large.", "Invalid Mnemonic File", wxOK | wxICON_ERROR, this);
+            wxMessageBox("The selected mnemonic file is too large.", "Invalid Mnemonic File",
+                wxOK | wxICON_ERROR, this);
             return;
         }
 
         unsigned char entropy[32] = {0};
         size_t entropyLen = 0;
         const int status = mnemonic_to_entropy(cleaned.c_str(), entropy, &entropyLen);
-        if (status != 0) {
+        if (status != 0)
+        {
             OPENSSL_cleanse(cleaned.data(), cleaned.size());
             OPENSSL_cleanse(entropy, sizeof(entropy));
             wxString reason;
-            switch (status) {
-                case -1:
-                    reason = "One or more words are not in the BIP39 wordlist.";
-                    break;
-                case -2:
-                    reason = "Mnemonic checksum validation failed.";
-                    break;
-                case -3:
-                    reason = "Only 12-word or 24-word mnemonics are supported.";
-                    break;
-                default:
-                    reason = wxString::Format("Failed to decode mnemonic (error %d).", status);
-                    break;
+            switch (status)
+            {
+            case -1:
+                reason = "One or more words are not in the BIP39 wordlist.";
+                break;
+            case -2:
+                reason = "Mnemonic checksum validation failed.";
+                break;
+            case -3:
+                reason = "Only 12-word or 24-word mnemonics are supported.";
+                break;
+            default:
+                reason = wxString::Format("Failed to decode mnemonic (error %d).", status);
+                break;
             }
+
             wxMessageBox(reason, "Invalid Mnemonic File", wxOK | wxICON_ERROR, this);
             return;
         }
@@ -1040,58 +1166,119 @@ private:
 
     void ShowQrForText(const wxString& title, const wxString& value, bool isSensitive)
     {
-        if (value.IsEmpty()) {
+        if (value.IsEmpty())
+        {
             SetStatusText(wxString::Format("%s is empty — nothing to encode.", title));
             return;
         }
+
         QrCodeDialog dlg(this, title, value, isSensitive);
         dlg.ShowModal();
     }
 
     void CopyToClipboard(const wxString& value, const char* label)
     {
-        if (value.IsEmpty()) {
+        if (value.IsEmpty())
+        {
             SetStatusText(wxString::Format("%s is empty — nothing to copy.", label));
             return;
         }
-        if (wxTheClipboard->Open()) {
+
+        if (wxTheClipboard->Open())
+        {
             wxTheClipboard->SetData(new wxTextDataObject(value));
             wxTheClipboard->Close();
             SetStatusText(wxString::Format("Copied %s to clipboard.", label));
-        } else {
+        }
+        else
+        {
             SetStatusText("Failed to open clipboard.");
         }
     }
 
-    void OnMessageChanged(wxCommandEvent&) { UpdateFromMessage(); }
+    void OnMessageChanged(wxCommandEvent&)
+    {
+        UpdateFromMessage();
+    }
+
     void OnClearMessage(wxCommandEvent&)
     {
         m_messageInput->Clear();
         m_messageInput->SetFocus();
     }
-    void OnCopyEntropy(wxCommandEvent&) { CopyToClipboard(m_entropyOutput->GetValue(), "Entropy"); }
-    void OnCopyMnemonic(wxCommandEvent&) { CopyToClipboard(m_mnemonicOutput->GetValue(), "Mnemonic"); }
+
+    void OnCopyEntropy(wxCommandEvent&)
+    {
+        CopyToClipboard(m_entropyOutput->GetValue(), "Entropy");
+    }
+
+    void OnCopyMnemonic(wxCommandEvent&)
+    {
+        CopyToClipboard(m_mnemonicOutput->GetValue(), "Mnemonic");
+    }
+
     void OnShowQr(wxCommandEvent& event)
     {
-        switch (event.GetId()) {
-            case ID_MNEMONIC_QR:
-                ShowQrForText("Mnemonic", m_mnemonicOutput->GetValue(), true);
-                break;
-            case ID_XPRV_QR: ShowQrForText("BIP44 xprv", m_xprvOutput->GetValue(), true); break;
-            case ID_XPUB_QR: ShowQrForText("BIP44 xpub", m_xpubOutput->GetValue(), false); break;
-            case ID_YPRV_QR: ShowQrForText("BIP49 yprv", m_yprvOutput->GetValue(), true); break;
-            case ID_YPUB_QR: ShowQrForText("BIP49 ypub", m_ypubOutput->GetValue(), false); break;
-            case ID_ZPRV_QR: ShowQrForText("BIP84 zprv", m_zprvOutput->GetValue(), true); break;
-            case ID_ZPUB_QR: ShowQrForText("BIP84 zpub", m_zpubOutput->GetValue(), false); break;
+        switch (event.GetId())
+        {
+        case ID_MNEMONIC_QR:
+            ShowQrForText("Mnemonic", m_mnemonicOutput->GetValue(), true);
+            break;
+        case ID_XPRV_QR:
+            ShowQrForText("BIP44 xprv", m_xprvOutput->GetValue(), true);
+            break;
+        case ID_XPUB_QR:
+            ShowQrForText("BIP44 xpub", m_xpubOutput->GetValue(), false);
+            break;
+        case ID_YPRV_QR:
+            ShowQrForText("BIP49 yprv", m_yprvOutput->GetValue(), true);
+            break;
+        case ID_YPUB_QR:
+            ShowQrForText("BIP49 ypub", m_ypubOutput->GetValue(), false);
+            break;
+        case ID_ZPRV_QR:
+            ShowQrForText("BIP84 zprv", m_zprvOutput->GetValue(), true);
+            break;
+        case ID_ZPUB_QR:
+            ShowQrForText("BIP84 zpub", m_zpubOutput->GetValue(), false);
+            break;
         }
     }
-    void OnExit(wxCommandEvent&) { Close(true); }
-    void OnGenerateEntropyEvent(wxCommandEvent&) { OnGenerateRandomEntropy(); }
-    void OnOpenEntropyEvent(wxCommandEvent&) { OnOpenEntropyFile(); }
-    void OnOpenMnemonicEvent(wxCommandEvent&) { OnOpenMnemonicFile(); }
-    void OnSaveEntropyEvent(wxCommandEvent&) { OnSaveEntropyFile(); }
-    void OnSaveMnemonicEvent(wxCommandEvent&) { OnSaveMnemonicFile(); }
-    void OnAboutEvent(wxCommandEvent&) { OnAbout(); }
+
+    void OnExit(wxCommandEvent&)
+    {
+        Close(true);
+    }
+
+    void OnGenerateEntropyEvent(wxCommandEvent&)
+    {
+        OnGenerateRandomEntropy();
+    }
+
+    void OnOpenEntropyEvent(wxCommandEvent&)
+    {
+        OnOpenEntropyFile();
+    }
+
+    void OnOpenMnemonicEvent(wxCommandEvent&)
+    {
+        OnOpenMnemonicFile();
+    }
+
+    void OnSaveEntropyEvent(wxCommandEvent&)
+    {
+        OnSaveEntropyFile();
+    }
+
+    void OnSaveMnemonicEvent(wxCommandEvent&)
+    {
+        OnSaveMnemonicFile();
+    }
+
+    void OnAboutEvent(wxCommandEvent&)
+    {
+        OnAbout();
+    }
 
     wxStaticBoxSizer* m_entropyBox = nullptr;
     wxStaticBoxSizer* m_mnemonicBox = nullptr;
@@ -1116,37 +1303,41 @@ private:
 
     unsigned char m_entropy[32] = {0};
     size_t m_entropyLen = 0;
+
     wxDECLARE_EVENT_TABLE();
 };
 
 wxBEGIN_EVENT_TABLE(Bip39Frame, wxFrame)
-    EVT_TEXT(ID_MESSAGE_INPUT, Bip39Frame::OnMessageChanged)
-    EVT_BUTTON(ID_CLEAR_MESSAGE, Bip39Frame::OnClearMessage)
-    EVT_BUTTON(ID_GENERATE_ENTROPY, Bip39Frame::OnGenerateEntropyEvent)
-    EVT_BUTTON(ID_COPY_ENTROPY, Bip39Frame::OnCopyEntropy)
-    EVT_BUTTON(ID_COPY_MNEMONIC, Bip39Frame::OnCopyMnemonic)
-    EVT_BUTTON(ID_MNEMONIC_QR, Bip39Frame::OnShowQr)
-    EVT_BUTTON(ID_XPRV_QR, Bip39Frame::OnShowQr)
-    EVT_BUTTON(ID_XPUB_QR, Bip39Frame::OnShowQr)
-    EVT_BUTTON(ID_YPRV_QR, Bip39Frame::OnShowQr)
-    EVT_BUTTON(ID_YPUB_QR, Bip39Frame::OnShowQr)
-    EVT_BUTTON(ID_ZPRV_QR, Bip39Frame::OnShowQr)
-    EVT_BUTTON(ID_ZPUB_QR, Bip39Frame::OnShowQr)
-    EVT_MENU(ID_OPEN_ENTROPY, Bip39Frame::OnOpenEntropyEvent)
-    EVT_MENU(ID_OPEN_MNEMONIC, Bip39Frame::OnOpenMnemonicEvent)
-    EVT_MENU(ID_SAVE_ENTROPY, Bip39Frame::OnSaveEntropyEvent)
-    EVT_MENU(ID_SAVE_MNEMONIC, Bip39Frame::OnSaveMnemonicEvent)
-    EVT_MENU(wxID_EXIT, Bip39Frame::OnExit)
-    EVT_MENU(wxID_ABOUT, Bip39Frame::OnAboutEvent)
+EVT_TEXT(ID_MESSAGE_INPUT, Bip39Frame::OnMessageChanged)
+EVT_BUTTON(ID_CLEAR_MESSAGE, Bip39Frame::OnClearMessage)
+EVT_BUTTON(ID_GENERATE_ENTROPY, Bip39Frame::OnGenerateEntropyEvent)
+EVT_BUTTON(ID_COPY_ENTROPY, Bip39Frame::OnCopyEntropy)
+EVT_BUTTON(ID_COPY_MNEMONIC, Bip39Frame::OnCopyMnemonic)
+EVT_BUTTON(ID_MNEMONIC_QR, Bip39Frame::OnShowQr)
+EVT_BUTTON(ID_XPRV_QR, Bip39Frame::OnShowQr)
+EVT_BUTTON(ID_XPUB_QR, Bip39Frame::OnShowQr)
+EVT_BUTTON(ID_YPRV_QR, Bip39Frame::OnShowQr)
+EVT_BUTTON(ID_YPUB_QR, Bip39Frame::OnShowQr)
+EVT_BUTTON(ID_ZPRV_QR, Bip39Frame::OnShowQr)
+EVT_BUTTON(ID_ZPUB_QR, Bip39Frame::OnShowQr)
+EVT_MENU(ID_OPEN_ENTROPY, Bip39Frame::OnOpenEntropyEvent)
+EVT_MENU(ID_OPEN_MNEMONIC, Bip39Frame::OnOpenMnemonicEvent)
+EVT_MENU(ID_SAVE_ENTROPY, Bip39Frame::OnSaveEntropyEvent)
+EVT_MENU(ID_SAVE_MNEMONIC, Bip39Frame::OnSaveMnemonicEvent)
+EVT_MENU(wxID_EXIT, Bip39Frame::OnExit)
+EVT_MENU(wxID_ABOUT, Bip39Frame::OnAboutEvent)
 wxEND_EVENT_TABLE()
 
-class Bip39App final : public wxApp {
+class Bip39App final : public wxApp
+{
 public:
     bool OnInit() override
     {
-        if (!wxApp::OnInit()) {
+        if (!wxApp::OnInit())
+        {
             return false;
         }
+
         auto* frame = new Bip39Frame();
         frame->Show(true);
         return true;
