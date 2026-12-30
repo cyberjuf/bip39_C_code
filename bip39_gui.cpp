@@ -5,6 +5,7 @@
 #include <wx/display.h>
 #include <wx/filedlg.h>
 #include <wx/filename.h>
+#include <wx/notebook.h>
 
 #include <algorithm>
 #include <array>
@@ -503,8 +504,7 @@ public:
 
         // 4. Account extended keys (BIP44 / BIP49 / BIP84) with QR code icon buttons
         auto* keysBox = new wxStaticBoxSizer(wxVERTICAL, panel, "Account Extended Keys");
-        auto* grid = new wxFlexGridSizer(6, 3, 4, 8);
-        grid->AddGrowableCol(1, 1);
+        auto* keyTabs = new wxNotebook(keysBox->GetStaticBox(), wxID_ANY);
 
         struct KeyRowSpec
         {
@@ -514,30 +514,45 @@ public:
             int qrId;
             wxTextCtrl**field;
             wxBitmapButton**qrBtn;
+            int tab;
         };
 
         const std::array<KeyRowSpec, 6> rows = {
             {
                 {
-                    "BIP44 (m/44'/0'/0') xprv:", "BIP44 xprv", true, ID_XPRV_QR, &m_xprvOutput, &m_xprvQrBtn
+                    "Account xprv:", "BIP44 xprv", true, ID_XPRV_QR, &m_xprvOutput, &m_xprvQrBtn, 0
                 },
-                    {"BIP44 (m/44'/0'/0') xpub:", "BIP44 xpub", false, ID_XPUB_QR, &m_xpubOutput, &m_xpubQrBtn},
-                    {"BIP49 (m/49'/0'/0') yprv:", "BIP49 yprv", true, ID_YPRV_QR, &m_yprvOutput, &m_yprvQrBtn},
-                    {"BIP49 (m/49'/0'/0') ypub:", "BIP49 ypub", false, ID_YPUB_QR, &m_ypubOutput, &m_ypubQrBtn},
-                    {"BIP84 (m/84'/0'/0') zprv:", "BIP84 zprv", true, ID_ZPRV_QR, &m_zprvOutput, &m_zprvQrBtn},
-                    {"BIP84 (m/84'/0'/0') zpub:", "BIP84 zpub", false, ID_ZPUB_QR, &m_zpubOutput, &m_zpubQrBtn},
+                    {"Account xpub:", "BIP44 xpub", false, ID_XPUB_QR, &m_xpubOutput, &m_xpubQrBtn, 0},
+                    {"Account yprv:", "BIP49 yprv", true, ID_YPRV_QR, &m_yprvOutput, &m_yprvQrBtn, 1},
+                    {"Account ypub:", "BIP49 ypub", false, ID_YPUB_QR, &m_ypubOutput, &m_ypubQrBtn, 1},
+                    {"Account zprv:", "BIP84 zprv", true, ID_ZPRV_QR, &m_zprvOutput, &m_zprvQrBtn, 2},
+                    {"Account zpub:", "BIP84 zpub", false, ID_ZPUB_QR, &m_zpubOutput, &m_zpubQrBtn, 2},
         }};
+
+        const std::array<const char*, 3> tabNames = {"BIP44", "BIP49", "BIP84"};
+        std::array<wxPanel*, 3> tabPanels;
+        std::array<wxFlexGridSizer*, 3> tabGrids;
+        for (size_t i = 0; i < tabNames.size(); ++i)
+        {
+            tabPanels[i] = new wxPanel(keyTabs);
+            tabGrids[i] = new wxFlexGridSizer(2, 3, 4, 8);
+            tabGrids[i]->AddGrowableCol(1, 1);
+            tabPanels[i]->SetSizer(tabGrids[i]);
+            keyTabs->AddPage(tabPanels[i], tabNames[i]);
+        }
 
         for (const auto& row : rows)
         {
-            auto* label = new wxStaticText(keysBox->GetStaticBox(), wxID_ANY, row.label);
+            auto* parent = tabPanels[row.tab];
+            auto* grid = tabGrids[row.tab];
+            auto* label = new wxStaticText(parent, wxID_ANY, row.label);
             auto* field = new wxTextCtrl(
-                keysBox->GetStaticBox(), wxID_ANY, "",
+                parent, wxID_ANY, "",
                 wxDefaultPosition, wxSize(keyFieldWidth, -1),
                 wxTE_READONLY);
             field->SetFont(monoFont);
             field->SetMinSize(wxSize(keyFieldWidth, -1));
-            auto* qrBtn = CreateQrButton(keysBox->GetStaticBox(), qrIcon, row.qrTitle, row.qrId);
+            auto* qrBtn = CreateQrButton(parent, qrIcon, row.qrTitle, row.qrId);
             const int rowHeight = std::max(26, field->GetBestSize().GetHeight());
             qrBtn->SetMinSize(wxSize(rowHeight, rowHeight));
 
@@ -550,7 +565,7 @@ public:
 
         }
 
-        keysBox->Add(grid, 0, wxEXPAND | wxALL, 6);
+        keysBox->Add(keyTabs, 1, wxEXPAND | wxALL, 6);
         root->Add(keysBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
         // Security warning
